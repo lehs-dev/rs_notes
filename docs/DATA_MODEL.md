@@ -1,10 +1,12 @@
 # Data model specification
 
+CORE-000 | CF-001–007 approved by Human Orchestrator on 2026-12-05; amendment recorded for review/merge. See [clarifications](CONTRACT_CLARIFICATIONS.md) and [technical baseline](TECHNICAL_BASELINE.md). Implementation and verification remain pending.
+
 S03 | v0.4.0 | Approved by Human Orchestrator 2026-12-05 (commit d265a62).
 Normative within this approved baseline: MUST/SHOULD/MAY. Accepted ADRs and approved S02 behavior constrain it; Approved [S04](API_CONTRACT.md) specifies Rust signatures and ownership, subject to validation. No implementation exists. See [storage](STORAGE_SPEC.md), [editor](EDITOR_SPEC.md), [UX](UX_SPEC.md), [requirements](REQUIREMENTS.md).
 
 ## 1. Identity and types
-IDs are distinct domain types (LibraryId, NoteId, FolderId, AttachmentId, SectionId, SmartFolderId) with canonical lowercase hyphenated UUID string representation. Proposed UUID v4 generation using OS randomness; imported valid UUIDs may be recognized only in explicit library recovery/open, not normal import. Never reuse IDs intentionally. Identity does not depend on file path, title, folder, timestamp or index row. UUID collisions detected and refused, never overwritten. Library ID scopes references, cache and recovery; no automatic cross-library link resolution. UTF-8 strings; no NUL in user names/body or metadata; timestamps UTC RFC3339 with millisecond precision, offsets accepted on read then normalized only when metadata written. Use wall-clock timestamps for display, not concurrency. Revision is SHA-256 of exact persisted note bytes, opaque to UI; not timestamp. A session generation is monotonically increasing per open draft, never persisted as revision. File path changes may conflict even with unchanged bytes.
+IDs are distinct domain types (LibraryId, NoteId, FolderId, AttachmentId, SectionId, SmartFolderId, EditorSessionId, RecoveryId) with canonical lowercase hyphenated UUID string representation. Proposed UUID v4 generation using OS randomness; imported valid UUIDs may be recognized only in explicit library recovery/open, not normal import. Never reuse IDs intentionally. Identity does not depend on file path, title, folder, timestamp or index row. UUID collisions detected and refused, never overwritten. Library ID scopes references, cache and recovery; no automatic cross-library link resolution. UTF-8 strings; no NUL in user names/body or metadata; timestamps UTC RFC3339 with millisecond precision, offsets accepted on read then normalized only when metadata written. Use wall-clock timestamps for display, not concurrency. Revision is SHA-256 of exact persisted note bytes, opaque to UI; not timestamp. A session generation is monotonically increasing per open draft, never persisted as authoritative revision; private recovery records persist generation within their stream only. File path changes may conflict even with unchanged bytes.
 
 | Entity | Fields (logical, not Rust signatures) | Authority |
 |---|---|---|
@@ -19,7 +21,8 @@ IDs are distinct domain types (LibraryId, NoteId, FolderId, AttachmentId, Sectio
 | SearchResult | note_id, title, snippet, match ranges, rank, revision | derived from active notes |
 | SmartFolder (v0.3) | id, name, query/filter, optional folder scope | library smart-folders metadata |
 | AppSettings | library location, theme, locale, default editor mode | XDG config (not content) |
-| EditorSession | library/note identity, base revision, draft body, generation, save status, selection, undo history | in memory; optional recovery snapshot |
+| EditorSession | library/note identity, base revision, draft body, generation, save status, selection, undo history | in memory; mandatory private recovery persistence for dirty drafts in Core Foundation (TD-010) |
+| RecoveryStream | library origin, library_id, note_id, editor_session_id, recovery_id, generation, base_revision/location, captured_at, exact body and digest | private XDG state; not authoritative note |
 | UiState | selected collection/note, window size, mode, fold/scroll | XDG state, disposable |
 
 Relationships: one active library; folders form rooted forest under virtual root, one protected default Notes folder at root; each active note in exactly one real folder; each trash note in exactly one trash entry; attachment belongs to one note and cannot be shared by implicit ownership. Virtual All Notes, trash, smart folders and tags are views, never physical folders. No authoritative title/preview or duplicate folder_id in note metadata. No owner account/user table.
@@ -33,6 +36,7 @@ Relationships: one active library; folders form rooted forest under virtual root
 - INV-06 no SQLite-only user data. All summaries, search results and attachment gallery rebuildable from library.
 - INV-07 selection, cursor, undo, fold state and search are not content modifications. Never update revision for view-only operations.
 - INV-08 no path or URI from note content grants filesystem/network access.
+- INV-09 recovery identity is distinct from operation ID and runtime epoch. A persistent origin binding distinguishes copied libraries sharing LibraryId; unknown/moved roots require explicit resolution. Generation comparison only within the same stream; newer sessions never implicitly delete older streams. Recovery cannot authorize overwrite of a note; get a fresh NoteVersion after explicit resolution.
 
 ## 3. Names and normalization
 Folder names are trimmed, NFC normalized, case-folded for collision comparison within parent (not display); reject empty, '.'/'..', slash, backslash, NUL/control, names exceeding 255 UTF-8 bytes; physical directories use IDs, not display names. Root default label localized without changing stored name. Tags v0.3: trimmed NFC display, Unicode default case-fold key (accent-sensitive identity, not search), no empty/control, duplicates merged by key per note; same key across notes defines tag group. Rename tag uses recoverable multi-note update; report partial/error, never silently lose associations. Smart folders store explicit filter values not raw SQL or executable code; deletion removes filter only.
