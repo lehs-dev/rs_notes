@@ -11,6 +11,7 @@ S05 approved on 2026-12-05 (commit 9d2e2e3) | Rust + GTK4/libadwaita | applies a
 - Dependencies added only when needed, evaluate maintenance/license/security/feature footprint. Prefer standard library where clear; no GTK/GIO/GLib in core, no WebKit/Relm4/Tokio requirement. Review transitive license and advisory report; don't disable checks. No network runtime dependency for notes.
 
 ## Module rules
+CF-005/006: full stable MVP DTO surface in CORE-002 is not completed implementation. Unimplemented handlers return CapabilityUnavailable/NoChange; no panic, fake success or silent no-op; advertise only real capabilities. Keep ports crate-private, shared types in CORE-002, storage/search ports with their respective owners, services depend on ports and runtime composes concrete implementations. No redundant generic repositories or reverse edges. See [clarifications](CONTRACT_CLARIFICATIONS.md).
 Domain pure; markdown/editor core pure; services coordinate storage/search; runtime owns serialized worker/lock/SQLite. GTK uses public facade, never bypasses storage rules. Keep filesystem and SQL inside assigned infrastructure; validate paths and bind parameters. Revision SHA-256 exact bytes, location token, generation and epoch are distinct. Use journal/atomic write/no-replace semantics in storage spec; do not assume rename CAS. Errors reflect actual commit effect; preserve draft and unsupported Markdown. Rebuild index must never change source. Do not log content.
 
 ## GTK

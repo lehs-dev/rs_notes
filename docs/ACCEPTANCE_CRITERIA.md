@@ -57,5 +57,8 @@ S02 approved by Human Orchestrator on 2026-12-05 (reviewed commit 9ede84b). This
 - Verify both Cargo and Flatpak paths and supported GNOME/Wayland versions when fixed; test sandbox chooser/permissions. Verify actual build and tests only after implementation.
 - All manual and automated results must distinguish passed, failed, skipped and not run; reviewer verifies independent evidence.
 
+## CORE-000 supplemental scenarios
+The 51 AC-CF001–007 cases in [CONTRACT_CLARIFICATIONS](CONTRACT_CLARIFICATIONS.md) add regression/verification criteria to the existing 43 FR and 14 NFR without renumbering. TD-010 persistent recovery is mandatory in Core Foundation (FR-002/003; NFR-009); restart recovery requires explicit user choice, no authoritative overwrite. Export CF-001, shutdown CF-003, staged API CF-005, ports CF-006, editor E1/E2 CF-007 gates apply according to task scope. No test execution asserted.
+
 ## S02 review gate
-All requirements map to an observable behavior; no new accepted ADR; scope clearly separates v0.1, v0.2 and v0.3. S02 defaults approved; S03/S04 approved; remaining platform/PoC and final baseline review gates must be resolved before dependent implementation. S03/S04 must specify data and interface contracts before planner schedules dependent work. No test result is asserted by this document.
+All requirements map to an observable behavior; no new accepted ADR; scope clearly separates v0.1, v0.2 and v0.3. S02 defaults approved; S03/S04 approved; PR #1 merged; approved CORE-000 amendment and remaining platform/PoC gates must be resolved before relevant dependent implementation. S03/S04 must specify data and interface contracts before planner schedules dependent work. No test result is asserted by this document.

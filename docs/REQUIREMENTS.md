@@ -49,7 +49,7 @@ S01–S02 baseline; S02 functional and UX acceptance criteria approved on 2026-1
 | FR-043 | English/Vietnamese UI (ADR-011) | 0.2 |
 
 ## Nonfunctional requirements
-Proposed targets, not benchmarks; see [S05 testing protocol](TESTING.md); reference machine approval and measurements pending.
+Proposed targets, not benchmarks; see [S05 testing protocol](TESTING.md); reference machine approved under TD-011, measurements pending.
 
 | ID | Requirement |
 |---|---|
@@ -70,3 +70,6 @@ Proposed targets, not benchmarks; see [S05 testing protocol](TESTING.md); refere
 
 ## Invariants (approved S03/S04 baseline)
 Stable note ID; title derived from body; explicit save failures; no silent external overwrite; pinned notes grouped; trash excluded from default search; restoration preserves ID; unknown Markdown preserved; no data loss on layout/mode switches; no irreversible deletion without explicit action except documented expiry; index never authoritative. Security includes path containment, symlink/attachment handling, unsafe HTML/link handling, no secret commits. See approved [S03 data model](DATA_MODEL.md), [storage](STORAGE_SPEC.md), [editor](EDITOR_SPEC.md) and approved [S04 architecture](ARCHITECTURE.md), [API contract](API_CONTRACT.md) and [S05 testing](TESTING.md), [security](SECURITY.md) for proposed verification rules.
+
+## CORE-000 clarifications
+TD-010 mandates persistent draft recovery in Core Foundation (FR-002/003, NFR-009); no auto-overwrite or promise beyond durable snapshot coverage. [TECHNICAL_BASELINE](TECHNICAL_BASELINE.md) records TD-001–012, and [CONTRACT_CLARIFICATIONS](CONTRACT_CLARIFICATIONS.md) adds 51 acceptance scenarios without new FR/NFR IDs. Existing milestones and targets otherwise unchanged; no implementation evidence.
