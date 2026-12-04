@@ -1,16 +1,16 @@
 # Product specification
 
-Version 0.2.0 — S01 draft, 2026-12-05. Accepted decisions are in [ADRs](adr/README.md); all other details are proposals unless separately approved.
+Version 0.2.0 — S01 draft, 2026-12-05. Accepted decisions are in [ADRs](adr/README.md); S02 UX and acceptance criteria approved on 2026-12-05; other details are proposals unless separately approved.
 
 ## Vision
 RS Notes is a native personal note-taking application for Linux GNOME/Wayland, inspired by Apple Notes without copying macOS chrome. Native-first, local-first, Markdown-first, simplicity, privacy, extensibility and data integrity are guiding principles. Personal single-user use is the initial target; offline operation and no account or service dependency are proposed baseline requirements.
 
 ## Experience
-Three panes: library/folders with counts, note list with title/preview/date and pinned grouping, and editor. Adaptive three/two/one-pane navigation and focus mode preserve the active note and draft. Follow GNOME appearance, keyboard navigation and accessibility. First meaningful content line supplies the display title; precise rules are in S02/S03.
+Three panes: library/folders with counts, note list with title/preview/date and pinned grouping, and editor. Adaptive three/two/one-pane navigation and focus mode preserve the active note and draft. Follow GNOME appearance, keyboard navigation and accessibility. First meaningful content line supplies the display title; precise UX rules are in approved [S02](UX_SPEC.md); proposed technical rules are in [S03](DATA_MODEL.md).
 Rich Text and Markdown Source edit the same document, not separate copies. Native GtkTextView is mandatory. Do not silently discard unsupported Markdown. Formatting, lists, checklist, headings and clipboard are MVP goals; table and section folding are advanced goals. Editor proof of concept is required before freezing the editor contract.
 
 ## Data
-Markdown library and filesystem metadata are authoritative; SQLite is a rebuildable index. One active library, nested folders, default XDG storage with user-selectable directory. Notes retain stable IDs through renames/moves. Deleted notes remain recoverable for 30 days. External file editing is officially supported from v0.3; earlier releases still protect against overwrites. No application-level encryption in MVP. Proposed metadata is YAML frontmatter, library config TOML, UUID identity and UTC timestamps; detailed format and migration rules pending S03.
+Markdown library and filesystem metadata are authoritative; SQLite is a rebuildable index. One active library, nested folders, default XDG storage with user-selectable directory. Notes retain stable IDs through renames/moves. Deleted notes remain recoverable for 30 days. External file editing is officially supported from v0.3; earlier releases still protect against overwrites. No application-level encryption in MVP. Proposed metadata is YAML frontmatter, library config TOML, UUID identity and UTC timestamps; detailed format and migration rules proposed in [S03 storage](STORAGE_SPEC.md).
  
 ## Architecture direction (proposed)
 Two Cargo workspace crates: notes-core (domain, services, storage, Markdown, search, errors, no GTK) and notes-gtk (views, editor adapter, application state and GNOME integration). UI never writes library files or SQLite directly. Core API is Rust, not HTTP. Proposed technology: comrak, serde, rusqlite/FTS5, uuid, chrono, notify (v0.3), thiserror, tracing, gettext, tempfile. Versions, runtime, MSRV, application ID, concurrency and exact API are not approved. No Relm4 or WebKit editor. Flatpak and Cargo builds, English/Vietnamese UI and GPL-3.0-or-later are accepted.

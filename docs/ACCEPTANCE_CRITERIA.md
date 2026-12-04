@@ -1,6 +1,6 @@
 # Functional acceptance criteria
 
-S02 draft, proposed for review. This matrix expands all 43 FR IDs without renumbering them. Each row is a minimum observable check, not evidence that testing occurred. Milestones are in [REQUIREMENTS](REQUIREMENTS.md); scenarios and UX defaults in [UX_SPEC](UX_SPEC.md). Where S03/S04 contract is pending, criteria apply after it is approved; advanced rows are not MVP gates.
+S02 approved by Human Orchestrator on 2026-12-05 (reviewed commit 9ede84b). This matrix expands all 43 FR IDs without renumbering them. Each row is a minimum observable check, not evidence that testing occurred. Milestones are in [REQUIREMENTS](REQUIREMENTS.md); scenarios and UX defaults in [UX_SPEC](UX_SPEC.md). Where S03/S04 contract is pending, criteria apply after it is approved; advanced rows are not MVP gates.
 
 | ID | Minimum acceptance scenario |
 |---|---|
@@ -58,4 +58,4 @@ S02 draft, proposed for review. This matrix expands all 43 FR IDs without renumb
 - All manual and automated results must distinguish passed, failed, skipped and not run; reviewer verifies independent evidence.
 
 ## S02 review gate
-All requirements map to an observable behavior; no new accepted ADR; scope clearly separates v0.1, v0.2 and v0.3. Resolve or explicitly defer open UX decisions before implementation. S03/S04 must specify data and interface contracts before planner schedules dependent work. No test result is asserted by this document.
+All requirements map to an observable behavior; no new accepted ADR; scope clearly separates v0.1, v0.2 and v0.3. S02 defaults approved; deferred technical decisions require S03/S04 approval before implementation. S03/S04 must specify data and interface contracts before planner schedules dependent work. No test result is asserted by this document.

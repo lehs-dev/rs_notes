@@ -1,6 +1,6 @@
 # Requirements
 
-S01–S02 draft. IDs are stable; milestone assignments and acceptance details are proposed. Accepted ADRs constrain every requirement. [S02 UX specification](UX_SPEC.md) and [acceptance matrix](ACCEPTANCE_CRITERIA.md) expand functional criteria; S03/S04 define implementation contracts.
+S01–S02 baseline; S02 functional and UX acceptance criteria approved on 2026-12-05. IDs are stable; roadmap and nonfunctional targets remain proposed. Accepted ADRs constrain every requirement. [S02 UX specification](UX_SPEC.md) and [acceptance matrix](ACCEPTANCE_CRITERIA.md) expand functional criteria; S03/S04 define implementation contracts.
 
 | ID | Requirement | Milestone |
 |---|---|---|
@@ -69,4 +69,4 @@ Proposed targets, not benchmarks; define reference hardware/data and method in S
 | NFR-014 | No long I/O on GTK main thread |
 
 ## Invariants (proposed)
-Stable note ID; title derived from body; explicit save failures; no silent external overwrite; pinned notes grouped; trash excluded from default search; restoration preserves ID; unknown Markdown preserved; no data loss on layout/mode switches; no irreversible deletion without explicit action except documented expiry; index never authoritative. Security includes path containment, symlink/attachment handling, unsafe HTML/link handling, no secret commits. See future S03/S05 for exact rules and verification.
+Stable note ID; title derived from body; explicit save failures; no silent external overwrite; pinned notes grouped; trash excluded from default search; restoration preserves ID; unknown Markdown preserved; no data loss on layout/mode switches; no irreversible deletion without explicit action except documented expiry; index never authoritative. Security includes path containment, symlink/attachment handling, unsafe HTML/link handling, no secret commits. See proposed [S03 data model](DATA_MODEL.md), [storage](STORAGE_SPEC.md), [editor](EDITOR_SPEC.md) and future S05 for exact rules and verification.
