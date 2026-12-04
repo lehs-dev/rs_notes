@@ -139,16 +139,6 @@ jobs:
           cat /etc/os-release
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
           cargo --version
-      - name: Bootstrap missing lockfile (temporary, fail closed)
-        run: |
-          if [ ! -f Cargo.lock ]; then
-            cargo +1.100.1 generate-lockfile
-            echo 'BEGIN GENERATED CARGO.LOCK'
-            cat Cargo.lock
-            echo 'END GENERATED CARGO.LOCK'
-            echo 'Commit the generated lockfile before verification.'
-            exit 1
-          fi
       - name: Inspect locked graph and enforce workspace boundaries
         run: |
           test -f Cargo.lock
