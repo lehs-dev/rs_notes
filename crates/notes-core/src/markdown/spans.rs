@@ -47,7 +47,11 @@ impl LineIndex {
         let marker = source.get(start..line.end)?;
         let newline = source.get(line.end..next.start)?;
         if !matches!(newline, "\n" | "\r\n" | "\r")
-            || position.end.column != line.end.checked_sub(line.start)?.checked_add(newline.len())?
+            || position.end.column
+                != line
+                    .end
+                    .checked_sub(line.start)?
+                    .checked_add(newline.len())?
         {
             return None;
         }

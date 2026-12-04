@@ -691,10 +691,26 @@ fn soft_and_hard_breaks_are_editable_source_spans() {
 #[test]
 fn mixed_inline_selection_applies_and_removes_mark_atomically() {
     let mut session = rich("**bold** plain");
-    let receipt = ok(apply(&mut session, 0, 10, EditOperation::SetInlineMark { mark: Mark::Bold, enabled: true }));
+    let receipt = ok(apply(
+        &mut session,
+        0,
+        10,
+        EditOperation::SetInlineMark {
+            mark: Mark::Bold,
+            enabled: true,
+        },
+    ));
     assert_eq!(receipt.snapshot.body, "**bold** **plain**");
     assert_eq!(receipt.snapshot.generation.get(), 1);
-    let receipt = ok(apply(&mut session, 0, 10, EditOperation::SetInlineMark { mark: Mark::Bold, enabled: false }));
+    let receipt = ok(apply(
+        &mut session,
+        0,
+        10,
+        EditOperation::SetInlineMark {
+            mark: Mark::Bold,
+            enabled: false,
+        },
+    ));
     assert_eq!(receipt.snapshot.body, "bold plain");
     assert_eq!(receipt.snapshot.generation.get(), 2);
     assert_eq!(ok(session.undo()).snapshot.body, "**bold** **plain**");
@@ -705,8 +721,22 @@ fn mixed_inline_selection_applies_and_removes_mark_atomically() {
 fn mixed_format_cannot_change_protected_content() {
     let body = "plain ![alt](https://example.test/image) text";
     let mut session = rich(body);
-    let end = session.snapshot().projection.unwrap().visible_text.trim_end_matches('\n').len();
-    let result = apply(&mut session, 0, end, EditOperation::SetInlineMark { mark: Mark::Bold, enabled: true });
+    let end = session
+        .snapshot()
+        .projection
+        .unwrap()
+        .visible_text
+        .trim_end_matches('\n')
+        .len();
+    let result = apply(
+        &mut session,
+        0,
+        end,
+        EditOperation::SetInlineMark {
+            mark: Mark::Bold,
+            enabled: true,
+        },
+    );
     assert!(matches!(result, Err(error) if error.code == ErrorCode::ProtectedRange));
     assert_eq!(session.snapshot().body, body);
     assert!(!session.snapshot().can_undo);
