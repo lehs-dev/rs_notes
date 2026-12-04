@@ -1,0 +1,450 @@
+name: Core CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  formatting:
+    name: Formatting
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Toolchain and revision
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+      - run: cargo fmt --all -- --check
+
+  headless-core:
+    name: Headless core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Verify headless environment
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          uname -m
+          # This affects only the disposable CI runner, never the reference host.
+          for package in libgtk-4-dev libgtk-3-dev libadwaita-1-dev; do
+            if dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -qx 'install ok installed'; then
+              sudo apt-get purge -y "$package"
+            fi
+          done
+          for module in gtk4 gtk+-3.0 libadwaita-1; do
+            if pkg-config --exists "$module"; then
+              echo "Unexpected toolkit development module: $module"
+              exit 1
+            fi
+            echo "Not installed: $module"
+          done
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          rustup toolchain install 1.92.0 --profile minimal --target x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          rustc +1.92.0 --version
+      - name: Locked headless build and tests
+        run: |
+          test -f Cargo.lock
+          unset DISPLAY WAYLAND_DISPLAY
+          cargo build -p notes-core --locked
+          cargo test -p notes-core --locked
+          cargo +1.92.0 test -p notes-core --locked
+
+  workspace:
+    name: Workspace build, lint and tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Prepare native build dependencies
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          uname -m
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+          dpkg-query -W libgtk-4-dev libadwaita-1-dev libglib2.0-dev
+          pkg-config --modversion gtk4 libadwaita-1 glib-2.0
+          pkg-config --atleast-version=4.22 gtk4
+          pkg-config --atleast-version=1.9 libadwaita-1
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+      - name: Locked workspace checks
+        run: |
+          test -f Cargo.lock
+          cargo +1.100.1 check --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo build --workspace --locked
+          cargo test --workspace --locked
+
+  candidate-msrv:
+    name: Candidate MSRV
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Prepare native dependencies and candidate compiler
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+          pkg-config --modversion gtk4 libadwaita-1 glib-2.0
+          pkg-config --atleast-version=4.22 gtk4
+          pkg-config --atleast-version=1.9 libadwaita-1
+          rustup toolchain install 1.92.0 --profile minimal --target x86_64-unknown-linux-gnu
+          rustc +1.92.0 --version
+          cargo +1.92.0 --version
+      - run: |
+          test -f Cargo.lock
+          cargo +1.92.0 check --workspace --locked
+          cargo +1.92.0 test -p notes-core --locked
+
+  dependency-boundaries:
+    name: Dependency boundaries
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          cargo --version
+      - name: Inspect locked graph and enforce workspace boundaries
+        run: |
+          test -f Cargo.lock
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          cargo tree --workspace --locked -e features
+          cargo tree -p notes-core --locked
+          python3 - "$RUNNER_TEMP/metadata.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              metadata = json.load(handle)
+          packages = {p["id"]: p for p in metadata["packages"]}
+          members = {packages[p]["name"]: p for p in metadata["workspace_members"]}
+          assert len(metadata["workspace_members"]) == 2
+          assert set(members) == {"notes-core", "notes-gtk"}, members
+          nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
+          core = members["notes-core"]
+          ui = members["notes-gtk"]
+          assert core in nodes[ui]["dependencies"], "missing GTK -> core edge"
+          assert any(t["name"] == "rs-notes" and "bin" in t["kind"]
+                     for t in packages[ui]["targets"]), "missing rs-notes binary"
+          pending = [core]
+          visited = set()
+          forbidden = ("gtk", "gdk", "gsk", "gio", "glib", "gobject", "libadwaita",
+                       "pango", "cairo", "graphene")
+          while pending:
+              package_id = pending.pop()
+              if package_id in visited:
+                  continue
+              visited.add(package_id)
+              name = packages[package_id]["name"]
+              assert name != "notes-gtk", "reverse dependency"
+              assert not name.startswith(forbidden), f"toolkit dependency in core: {name}"
+              pending.extend(nodes[package_id]["dependencies"])
+          for package_id, node in nodes.items():
+              name = packages[package_id]["name"]
+              features = set(node["features"])
+              if name == "gtk4":
+                  assert "v4_22" in features and "v4_24" not in features, features
+              if name == "libadwaita":
+                  assert "v1_9" in features and "v1_10" not in features, features
+              print(name, packages[package_id]["version"], packages[package_id]["license"],
+                    packages[package_id].get("rust_version"), sorted(features))
+          PY
+
+  dependency-audit:
+    name: Dependency security and licenses
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Published-package verification and pinned tool installation
+        id: install
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          test -f Cargo.lock
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          # PD-002: verify the actual published archive before installing.
+          # Checksum recorded from the crates.io index during remediation review.
+          archive="$RUNNER_TEMP/cargo-deny-0.22.3.crate"
+          curl --fail --silent --show-error --location https://static.crates.io/crates/cargo-deny/cargo-deny-0.22.3.crate --output "$archive"
+          curl --fail --silent --show-error --location https://index.crates.io/ca/rg/cargo-deny --output "$RUNNER_TEMP/cargo-deny-index.jsonl"
+          python3 - "$archive" "$RUNNER_TEMP" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import tarfile
+          import tomllib
+
+          archive = pathlib.Path(sys.argv[1])
+          temp = pathlib.Path(sys.argv[2])
+          entries = [json.loads(line) for line in (temp / "cargo-deny-index.jsonl").read_text().splitlines()]
+          entry, = [entry for entry in entries if entry["vers"] == "0.22.3"]
+          expected = "39c10a2c29076ff15e0d74433ec96de99e81b24b8d96d1d45dd9cea2b6cfd506"
+          assert entry["name"] == "cargo-deny" and not entry["yanked"], entry
+          assert entry["cksum"] == expected == hashlib.sha256(archive.read_bytes()).hexdigest()
+          assert entry["rust_version"] == "1.95.0", entry
+          print("Published cargo-deny registry entry:", json.dumps(entry, sort_keys=True))
+          with tarfile.open(archive, "r:gz") as crate:
+              crate.extractall(temp, filter="data")
+          source = temp / "cargo-deny-0.22.3"
+          manifest = tomllib.loads((source / "Cargo.toml").read_text())["package"]
+          assert manifest["name"] == "cargo-deny" and manifest["version"] == "0.22.3"
+          assert manifest["rust-version"] == "1.95.0"
+          assert manifest["license"] == "MIT OR Apache-2.0"
+          assert manifest["repository"] == "https://github.com/EmbarkStudios/cargo-deny"
+          lock = source / "Cargo.lock"
+          packages = tomllib.loads(lock.read_text())["package"]
+          assert {p["version"] for p in packages if p["name"] == "sha2"} == {"0.11.3"}
+          for package in packages:
+              if package["name"] == "cargo-deny" and "source" not in package:
+                  assert package["version"] == "0.22.3"
+              else:
+                  assert package["source"] == "registry+https://github.com/rust-lang/crates.io-index", package
+                  assert len(package["checksum"]) == 64, package
+          lock_hash = hashlib.sha256(lock.read_bytes()).hexdigest()
+          assert lock_hash == "768dcb312952d9dbf1464fa3c48514c477d9f4d62f4145aadf5d9aef2a268ad6"
+          assert len(packages) == 188
+          print("Published tool lock SHA256:", lock_hash)
+          print("Published tool lock packages:", len(packages))
+          print("Published tool lock: sha2 0.11.3; no sha2 0.11.2")
+          PY
+          set -o pipefail
+          cargo +1.100.1 fetch --locked --manifest-path "$RUNNER_TEMP/cargo-deny-0.22.3/Cargo.toml" 2>&1 | tee "$RUNNER_TEMP/cargo-deny-fetch.log"
+          if grep -Ei 'warning:.*yanked' "$RUNNER_TEMP/cargo-deny-fetch.log"; then
+            echo "Yanked dependency in published audit-tool graph"
+            exit 1
+          fi
+          cargo +1.100.1 metadata --locked --format-version 1 --manifest-path "$RUNNER_TEMP/cargo-deny-0.22.3/Cargo.toml" > "$RUNNER_TEMP/cargo-deny-metadata.json"
+          python3 - "$RUNNER_TEMP/cargo-deny-metadata.json" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              packages = json.load(handle)["packages"]
+          for package in sorted(packages, key=lambda p: (p["name"], p["version"])):
+              print("audit-tool graph", package["name"], package["version"],
+                    package["license"], package.get("rust_version"), package["source"])
+          PY
+          # PD-009 is conditional on the actual published package, not just a tag.
+          curl --fail --silent --show-error --location https://static.crates.io/crates/webpki-roots/webpki-roots-1.0.12.crate --output "$RUNNER_TEMP/webpki-roots-1.0.12.crate"
+          curl --fail --silent --show-error --location https://index.crates.io/we/bp/webpki-roots --output "$RUNNER_TEMP/webpki-roots-index.jsonl"
+          cargo +1.100.1 metadata --locked --format-version 1 --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" > "$RUNNER_TEMP/rs-notes-audit-metadata.json"
+          python3 - "$RUNNER_TEMP" "$GITHUB_WORKSPACE" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import tarfile
+          import tomllib
+
+          temp, workspace = map(pathlib.Path, sys.argv[1:])
+          name, version = "webpki-roots", "1.0.12"
+          license_id = "CDLA-Permissive-2.0"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          expected = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+          release_commit = "b5d2438fce188490ae60193c187a3b0b02f61d54"
+          entries = [json.loads(line) for line in (temp / "webpki-roots-index.jsonl").read_text().splitlines()]
+          entry, = [entry for entry in entries if entry["vers"] == version]
+          assert entry["name"] == name and not entry["yanked"], entry
+          tool_lock = tomllib.loads((temp / "cargo-deny-0.22.3/Cargo.lock").read_text())["package"]
+          locked, = [p for p in tool_lock if p["name"] == name]
+          archive = temp / "webpki-roots-1.0.12.crate"
+          assert locked["version"] == version and locked["source"] == source, locked
+          assert expected == entry["cksum"] == locked["checksum"] == hashlib.sha256(archive.read_bytes()).hexdigest()
+          print("PD-009 registry entry:", json.dumps(entry, sort_keys=True))
+          print("PD-009 archive SHA256:", expected)
+          with tarfile.open(archive, "r:gz") as crate:
+              prefix = f"{name}-{version}/"
+              def read_member(filename):
+                  member = crate.getmember(prefix + filename)
+                  assert member.isfile(), filename
+                  return crate.extractfile(member).read()
+              manifest = tomllib.loads(read_member("Cargo.toml").decode())["package"]
+              assert (manifest["name"], manifest["version"], manifest["license"]) == (name, version, license_id), manifest
+              assert manifest["repository"] == "https://github.com/rustls/webpki-roots", manifest
+              assert manifest["rust-version"] == "1.71", manifest
+              print("PD-009 published manifest:", json.dumps(manifest, sort_keys=True))
+              # Compare actual published bytes to the reviewed release's Git blobs.
+              # Upstream webpki-roots/LICENSE is a symlink to ../LICENSE-CCADB.
+              # Cargo packages the target file, whose reviewed blob is pinned below.
+              # The release LICENSE was reviewed against official CDLA 2.0;
+              # its README identifies CCADB data and usage terms.
+              for filename, reviewed_blob in [
+                  ("LICENSE", "8e84169cf7b2fa0fa8b098acb63a758fa2dc460a"),
+                  ("README.md", "0f6b7d72a1daf5f89f5fc9a6833bc3055f8dbdd3"),
+              ]:
+                  data = read_member(filename)
+                  git_blob = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+                  print(f"PD-009 published {filename} SHA256:", hashlib.sha256(data).hexdigest())
+                  assert git_blob == reviewed_blob, (filename, git_blob)
+                  print(f"PD-009 published {filename} matches reviewed upstream Git blob:", git_blob)
+              if prefix + ".cargo_vcs_info.json" in crate.getnames():
+                  vcs = json.loads(read_member(".cargo_vcs_info.json"))
+                  print("PD-009 published VCS metadata:", json.dumps(vcs, sort_keys=True))
+                  assert vcs["git"]["sha1"] == release_commit and not vcs["git"].get("dirty", False), vcs
+                  assert vcs.get("path_in_vcs") == "webpki-roots", vcs
+              else:
+                  print("PD-009 VCS metadata not present; archive/index/lock and release blob identities verified")
+
+          metadata = json.loads((temp / "cargo-deny-metadata.json").read_text())
+          package_by_id = {p["id"]: p for p in metadata["packages"]}
+          target, = [p for p in metadata["packages"] if p["name"] == name]
+          assert (target["version"], target["license"], target["source"]) == (version, license_id, source)
+          nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
+          root = metadata["resolve"]["root"]
+          assert package_by_id[root]["name"] == "cargo-deny" and package_by_id[root]["version"] == "0.22.3"
+          # If any root non-dev edge can reach the crate, the approved dev-only scope fails.
+          def reaches_target(start):
+              pending, seen = [start], set()
+              while pending:
+                  pkg = pending.pop()
+                  if pkg == target["id"]:
+                      return True
+                  if pkg not in seen:
+                      seen.add(pkg)
+                      pending.extend(d["pkg"] for d in nodes[pkg]["deps"])
+              return False
+          first_edges = [d for d in nodes[root]["deps"] if reaches_target(d["pkg"])]
+          assert first_edges, "missing expected tool dependency"
+          for edge in first_edges:
+              assert edge["dep_kinds"] and all(k["kind"] == "dev" for k in edge["dep_kinds"]), edge
+              print("PD-009 dev-only root edge reaching webpki-roots:", package_by_id[edge["pkg"]]["name"],
+                    package_by_id[edge["pkg"]]["version"], json.dumps(edge["dep_kinds"]))
+          assert {package_by_id[d["pkg"]]["name"] for d in first_edges} == {"webpki-roots", "ureq"}
+          app_lock = tomllib.loads((workspace / "Cargo.lock").read_text())["package"]
+          app_metadata = json.loads((temp / "rs-notes-audit-metadata.json").read_text())
+          assert all(p["name"] != name for p in app_lock)
+          assert all(p["name"] != name for p in app_metadata["packages"])
+          print("PD-009 webpki-roots absent from locked application graph")
+          print("PD-009 conditional verification passed")
+          PY
+          cargo +1.100.1 install --locked --version 0.22.3 cargo-deny 2>&1 | tee "$RUNNER_TEMP/cargo-deny-install.log"
+          if grep -Ei 'warning:.*yanked' "$RUNNER_TEMP/cargo-deny-install.log"; then
+            echo "Yanked dependency during audit-tool installation"
+            exit 1
+          fi
+          cargo deny --version
+          test "$(cargo deny --version)" = "cargo-deny 0.22.3"
+      - name: Separate policy preparation and validation
+        id: policies
+        run: |
+          # Runs only after successful PD-009 provenance verification and installation.
+          cat > "$RUNNER_TEMP/rs-notes-deny.toml" <<'TOML'
+          [licenses]
+          include-dev = true
+          include-build = true
+          allow = ["GPL-3.0-or-later", "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Unicode-DFS-2016", "Zlib", "CC0-1.0"]
+          # PD-001: exact crate/version; not a global license allowance.
+          exceptions = [{ crate = "target-lexicon@0.13.5", allow = ["Apache-2.0 WITH LLVM-exception"] }]
+          [advisories]
+          unmaintained = "all"
+          yanked = "deny"
+          [sources]
+          unknown-registry = "deny"
+          unknown-git = "deny"
+          allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+          TOML
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import copy
+          import hashlib
+          import pathlib
+          import sys
+          import tomllib
+
+          temp = pathlib.Path(sys.argv[1])
+          app = temp / "rs-notes-deny.toml"
+          tool = temp / "cargo-deny-deny.toml"
+          original = app.read_text()
+          approved_app = {
+              "licenses": {
+                  "include-dev": True, "include-build": True,
+                  "allow": ["GPL-3.0-or-later", "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Unicode-DFS-2016", "Zlib", "CC0-1.0"],
+                  "exceptions": [{"crate": "target-lexicon@0.13.5", "allow": ["Apache-2.0 WITH LLVM-exception"]}],
+              },
+              "advisories": {"unmaintained": "all", "yanked": "deny"},
+              "sources": {"unknown-registry": "deny", "unknown-git": "deny",
+                          "allow-registry": ["https://github.com/rust-lang/crates.io-index"]},
+          }
+          assert tomllib.loads(original) == approved_app, "application policy drift"
+          exception = {"crate": "webpki-roots@1.0.12", "allow": ["CDLA-Permissive-2.0"]}
+          approved_tool = copy.deepcopy(approved_app)
+          approved_tool["licenses"]["exceptions"].append(exception)
+          old_line = 'exceptions = [{ crate = "target-lexicon@0.13.5", allow = ["Apache-2.0 WITH LLVM-exception"] }]'
+          new_line = old_line[:-1] + ', { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] }]'
+          assert original.count(old_line) == 1
+          tool.write_text(original.replace(old_line, new_line))
+          assert tomllib.loads(app.read_text()) == approved_app
+          assert tomllib.loads(tool.read_text()) == approved_tool, "tool policy drift"
+          for path in (app, tool):
+              print("Verified policy path:", path)
+              print("Policy SHA256:", hashlib.sha256(path.read_bytes()).hexdigest())
+              print(path.read_text(), end="")
+          print("PD-010 semantic policy comparison passed: only the exact tool exception differs")
+          PY
+      - name: Tool dependency audit
+        id: tool_audit
+        run: |
+          date -u '+Audit UTC: %Y-%m-%dT%H:%M:%SZ'
+          status=0
+          cargo deny --manifest-path "$RUNNER_TEMP/cargo-deny-0.22.3/Cargo.toml" --locked --config "$RUNNER_TEMP/cargo-deny-deny.toml" check advisories licenses sources || status=$?
+          echo "Tool audit exit=$status"
+          exit "$status"
+      - name: Application dependency audit
+        id: application_audit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.policies.outcome == 'success' }}
+        run: |
+          date -u '+Audit UTC: %Y-%m-%dT%H:%M:%SZ'
+          status=0
+          cargo deny --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --locked --config "$RUNNER_TEMP/rs-notes-deny.toml" check advisories licenses sources || status=$?
+          echo "Application audit exit=$status"
+          exit "$status"
+      - name: Require both audit outcomes
+        if: ${{ !cancelled() }}
+        env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          POLICIES_OUTCOME: ${{ steps.policies.outcome }}
+          TOOL_OUTCOME: ${{ steps.tool_audit.outcome }}
+          APPLICATION_OUTCOME: ${{ steps.application_audit.outcome }}
+        run: |
+          printf 'Install=%s Policies=%s Tool=%s Application=%s\n' "$INSTALL_OUTCOME" "$POLICIES_OUTCOME" "$TOOL_OUTCOME" "$APPLICATION_OUTCOME"
+          test "$INSTALL_OUTCOME" = success
+          test "$POLICIES_OUTCOME" = success
+          test "$TOOL_OUTCOME" = success
+          test "$APPLICATION_OUTCOME" = success
