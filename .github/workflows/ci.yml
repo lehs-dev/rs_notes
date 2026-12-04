@@ -193,7 +193,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Install pinned audit tool
+      - name: Published-package verification and pinned tool installation
+        id: install
         run: |
           git rev-parse HEAD
           cat /etc/os-release
@@ -238,7 +239,10 @@ jobs:
               else:
                   assert package["source"] == "registry+https://github.com/rust-lang/crates.io-index", package
                   assert len(package["checksum"]) == 64, package
-          print("Published tool lock SHA256:", hashlib.sha256(lock.read_bytes()).hexdigest())
+          lock_hash = hashlib.sha256(lock.read_bytes()).hexdigest()
+          assert lock_hash == "768dcb312952d9dbf1464fa3c48514c477d9f4d62f4145aadf5d9aef2a268ad6"
+          assert len(packages) == 188
+          print("Published tool lock SHA256:", lock_hash)
           print("Published tool lock packages:", len(packages))
           print("Published tool lock: sha2 0.11.3; no sha2 0.11.2")
           PY
@@ -258,6 +262,97 @@ jobs:
               print("audit-tool graph", package["name"], package["version"],
                     package["license"], package.get("rust_version"), package["source"])
           PY
+          # PD-009 is conditional on the actual published package, not just a tag.
+          curl --fail --silent --show-error --location https://static.crates.io/crates/webpki-roots/webpki-roots-1.0.12.crate --output "$RUNNER_TEMP/webpki-roots-1.0.12.crate"
+          curl --fail --silent --show-error --location https://index.crates.io/we/bp/webpki-roots --output "$RUNNER_TEMP/webpki-roots-index.jsonl"
+          cargo +1.100.1 metadata --locked --format-version 1 --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" > "$RUNNER_TEMP/rs-notes-audit-metadata.json"
+          python3 - "$RUNNER_TEMP" "$GITHUB_WORKSPACE" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import tarfile
+          import tomllib
+
+          temp, workspace = map(pathlib.Path, sys.argv[1:])
+          name, version = "webpki-roots", "1.0.12"
+          license_id = "CDLA-Permissive-2.0"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          expected = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+          release_commit = "b5d2438fce188490ae60193c187a3b0b02f61d54"
+          entries = [json.loads(line) for line in (temp / "webpki-roots-index.jsonl").read_text().splitlines()]
+          entry, = [entry for entry in entries if entry["vers"] == version]
+          assert entry["name"] == name and not entry["yanked"], entry
+          tool_lock = tomllib.loads((temp / "cargo-deny-0.22.3/Cargo.lock").read_text())["package"]
+          locked, = [p for p in tool_lock if p["name"] == name]
+          archive = temp / "webpki-roots-1.0.12.crate"
+          assert locked["version"] == version and locked["source"] == source, locked
+          assert expected == entry["cksum"] == locked["checksum"] == hashlib.sha256(archive.read_bytes()).hexdigest()
+          print("PD-009 registry entry:", json.dumps(entry, sort_keys=True))
+          print("PD-009 archive SHA256:", expected)
+          with tarfile.open(archive, "r:gz") as crate:
+              prefix = f"{name}-{version}/"
+              def read_member(filename):
+                  member = crate.getmember(prefix + filename)
+                  assert member.isfile(), filename
+                  return crate.extractfile(member).read()
+              manifest = tomllib.loads(read_member("Cargo.toml").decode())["package"]
+              assert (manifest["name"], manifest["version"], manifest["license"]) == (name, version, license_id), manifest
+              assert manifest["repository"] == "https://github.com/rustls/webpki-roots", manifest
+              assert manifest["rust-version"] == "1.71", manifest
+              print("PD-009 published manifest:", json.dumps(manifest, sort_keys=True))
+              # Compare actual published bytes to the reviewed release's Git blobs.
+              # The release LICENSE was reviewed against official CDLA 2.0;
+              # its README identifies CCADB data and usage terms.
+              for filename, reviewed_blob in [
+                  ("LICENSE", "507392e11acc0c90be7c253d42e4cf92d2a929b7"),
+                  ("README.md", "0f6b7d72a1daf5f89f5fc9a6833bc3055f8dbdd3"),
+              ]:
+                  data = read_member(filename)
+                  git_blob = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+                  assert git_blob == reviewed_blob, (filename, git_blob)
+                  print(f"PD-009 published {filename} SHA256:", hashlib.sha256(data).hexdigest())
+                  print(f"PD-009 published {filename} matches reviewed upstream Git blob:", git_blob)
+              if prefix + ".cargo_vcs_info.json" in crate.getnames():
+                  vcs = json.loads(read_member(".cargo_vcs_info.json"))
+                  print("PD-009 published VCS metadata:", json.dumps(vcs, sort_keys=True))
+                  assert vcs["git"]["sha1"] == release_commit and not vcs["git"].get("dirty", False), vcs
+                  assert vcs.get("path_in_vcs") == "webpki-roots", vcs
+              else:
+                  print("PD-009 VCS metadata not present; archive/index/lock and release blob identities verified")
+
+          metadata = json.loads((temp / "cargo-deny-metadata.json").read_text())
+          package_by_id = {p["id"]: p for p in metadata["packages"]}
+          target, = [p for p in metadata["packages"] if p["name"] == name]
+          assert (target["version"], target["license"], target["source"]) == (version, license_id, source)
+          nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
+          root = metadata["resolve"]["root"]
+          assert package_by_id[root]["name"] == "cargo-deny" and package_by_id[root]["version"] == "0.22.3"
+          # If any root non-dev edge can reach the crate, the approved dev-only scope fails.
+          def reaches_target(start):
+              pending, seen = [start], set()
+              while pending:
+                  pkg = pending.pop()
+                  if pkg == target["id"]:
+                      return True
+                  if pkg not in seen:
+                      seen.add(pkg)
+                      pending.extend(d["pkg"] for d in nodes[pkg]["deps"])
+              return False
+          first_edges = [d for d in nodes[root]["deps"] if reaches_target(d["pkg"])]
+          assert first_edges, "missing expected tool dependency"
+          for edge in first_edges:
+              assert edge["dep_kinds"] and all(k["kind"] == "dev" for k in edge["dep_kinds"]), edge
+              print("PD-009 dev-only root edge reaching webpki-roots:", package_by_id[edge["pkg"]]["name"],
+                    package_by_id[edge["pkg"]]["version"], json.dumps(edge["dep_kinds"]))
+          assert {package_by_id[d["pkg"]]["name"] for d in first_edges} == {"webpki-roots", "ureq"}
+          app_lock = tomllib.loads((workspace / "Cargo.lock").read_text())["package"]
+          app_metadata = json.loads((temp / "rs-notes-audit-metadata.json").read_text())
+          assert all(p["name"] != name for p in app_lock)
+          assert all(p["name"] != name for p in app_metadata["packages"])
+          print("PD-009 webpki-roots absent from locked application graph")
+          print("PD-009 conditional verification passed")
+          PY
           cargo +1.100.1 install --locked --version 0.22.3 cargo-deny 2>&1 | tee "$RUNNER_TEMP/cargo-deny-install.log"
           if grep -Ei 'warning:.*yanked' "$RUNNER_TEMP/cargo-deny-install.log"; then
             echo "Yanked dependency during audit-tool installation"
@@ -265,9 +360,10 @@ jobs:
           fi
           cargo deny --version
           test "$(cargo deny --version)" = "cargo-deny 0.22.3"
-      - name: Check locked crate advisories, licenses and sources
+      - name: Separate policy preparation and validation
+        id: policies
         run: |
-          # Keep policy in this owned workflow; no extra tracked configuration.
+          # Runs only after successful PD-009 provenance verification and installation.
           cat > "$RUNNER_TEMP/rs-notes-deny.toml" <<'TOML'
           [licenses]
           include-dev = true
@@ -283,6 +379,70 @@ jobs:
           unknown-git = "deny"
           allow-registry = ["https://github.com/rust-lang/crates.io-index"]
           TOML
-          # Check the tool graph separately from the application graph, using the same policy.
-          cargo deny --manifest-path "$RUNNER_TEMP/cargo-deny-0.22.3/Cargo.toml" --locked --config "$RUNNER_TEMP/rs-notes-deny.toml" check advisories licenses sources
-          cargo deny --locked --config "$RUNNER_TEMP/rs-notes-deny.toml" check advisories licenses sources
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import copy
+          import hashlib
+          import pathlib
+          import sys
+          import tomllib
+
+          temp = pathlib.Path(sys.argv[1])
+          app = temp / "rs-notes-deny.toml"
+          tool = temp / "cargo-deny-deny.toml"
+          original = app.read_text()
+          approved_app = {
+              "licenses": {
+                  "include-dev": True, "include-build": True,
+                  "allow": ["GPL-3.0-or-later", "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Unicode-DFS-2016", "Zlib", "CC0-1.0"],
+                  "exceptions": [{"crate": "target-lexicon@0.13.5", "allow": ["Apache-2.0 WITH LLVM-exception"]}],
+              },
+              "advisories": {"unmaintained": "all", "yanked": "deny"},
+              "sources": {"unknown-registry": "deny", "unknown-git": "deny",
+                          "allow-registry": ["https://github.com/rust-lang/crates.io-index"]},
+          }
+          assert tomllib.loads(original) == approved_app, "application policy drift"
+          exception = {"crate": "webpki-roots@1.0.12", "allow": ["CDLA-Permissive-2.0"]}
+          approved_tool = copy.deepcopy(approved_app)
+          approved_tool["licenses"]["exceptions"].append(exception)
+          old_line = 'exceptions = [{ crate = "target-lexicon@0.13.5", allow = ["Apache-2.0 WITH LLVM-exception"] }]'
+          new_line = old_line[:-1] + ', { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] }]'
+          assert original.count(old_line) == 1
+          tool.write_text(original.replace(old_line, new_line))
+          assert tomllib.loads(app.read_text()) == approved_app
+          assert tomllib.loads(tool.read_text()) == approved_tool, "tool policy drift"
+          for path in (app, tool):
+              print("Verified policy path:", path)
+              print("Policy SHA256:", hashlib.sha256(path.read_bytes()).hexdigest())
+              print(path.read_text(), end="")
+          print("PD-010 semantic policy comparison passed: only the exact tool exception differs")
+          PY
+      - name: Tool dependency audit
+        id: tool_audit
+        run: |
+          date -u '+Audit UTC: %Y-%m-%dT%H:%M:%SZ'
+          status=0
+          cargo deny --manifest-path "$RUNNER_TEMP/cargo-deny-0.22.3/Cargo.toml" --locked --config "$RUNNER_TEMP/cargo-deny-deny.toml" check advisories licenses sources || status=$?
+          echo "Tool audit exit=$status"
+          exit "$status"
+      - name: Application dependency audit
+        id: application_audit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.policies.outcome == 'success' }}
+        run: |
+          date -u '+Audit UTC: %Y-%m-%dT%H:%M:%SZ'
+          status=0
+          cargo deny --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --locked --config "$RUNNER_TEMP/rs-notes-deny.toml" check advisories licenses sources || status=$?
+          echo "Application audit exit=$status"
+          exit "$status"
+      - name: Require both audit outcomes
+        if: ${{ !cancelled() }}
+        env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          POLICIES_OUTCOME: ${{ steps.policies.outcome }}
+          TOOL_OUTCOME: ${{ steps.tool_audit.outcome }}
+          APPLICATION_OUTCOME: ${{ steps.application_audit.outcome }}
+        run: |
+          printf 'Install=%s Policies=%s Tool=%s Application=%s\n' "$INSTALL_OUTCOME" "$POLICIES_OUTCOME" "$TOOL_OUTCOME" "$APPLICATION_OUTCOME"
+          test "$INSTALL_OUTCOME" = success
+          test "$POLICIES_OUTCOME" = success
+          test "$TOOL_OUTCOME" = success
+          test "$APPLICATION_OUTCOME" = success
