@@ -176,6 +176,25 @@ fn derive(text: &str) -> DerivedText {
     }
 }
 
+// Comrak may decode ASCII punctuation escapes in a text span. Validate the
+// exact transformation rather than guessing a byte offset for decoded text.
+fn escaped_literal_matches(raw: &str, visible: &str) -> bool {
+    let mut decoded = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
+            if let Some(next) = chars.next() {
+                decoded.push(next);
+                escaped = true;
+            }
+        } else {
+            decoded.push(ch);
+        }
+    }
+    escaped && decoded == visible
+}
+
 struct Walk<'a> {
     source: &'a str,
     lines: LineIndex,
@@ -209,6 +228,14 @@ impl Walk<'_> {
                 if self.source.get(range.start..range.end) == Some(text)
                     && range.start >= self.last_source_end =>
             {
+                self.last_source_end = range.end;
+                SourceRepresentation::Source(range)
+            }
+            Some(range) if range.start >= self.last_source_end
+                && escaped_literal_matches(&self.source[range.start..range.end], text) =>
+            {
+                // A decoded escape sequence is an atomic mapped span. Consumers
+                // may edit its full span but must not guess interior raw offsets.
                 self.last_source_end = range.end;
                 SourceRepresentation::Source(range)
             }
