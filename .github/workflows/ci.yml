@@ -199,8 +199,72 @@ jobs:
           cat /etc/os-release
           test -f Cargo.lock
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
-          cargo install --locked --version 0.22.2 cargo-deny
+          # PD-002: verify the actual published archive before installing.
+          # Checksum recorded from the crates.io index during remediation review.
+          archive="$RUNNER_TEMP/cargo-deny-0.22.3.crate"
+          curl --fail --silent --show-error --location https://static.crates.io/crates/cargo-deny/cargo-deny-0.22.3.crate --output "$archive"
+          curl --fail --silent --show-error --location https://index.crates.io/ca/rg/cargo-deny --output "$RUNNER_TEMP/cargo-deny-index.jsonl"
+          python3 - "$archive" "$RUNNER_TEMP" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import tarfile
+          import tomllib
+
+          archive = pathlib.Path(sys.argv[1])
+          temp = pathlib.Path(sys.argv[2])
+          entries = [json.loads(line) for line in (temp / "cargo-deny-index.jsonl").read_text().splitlines()]
+          entry, = [entry for entry in entries if entry["vers"] == "0.22.3"]
+          expected = "39c10a2c29076ff15e0d74433ec96de99e81b24b8d96d1d45dd9cea2b6cfd506"
+          assert entry["name"] == "cargo-deny" and not entry["yanked"], entry
+          assert entry["cksum"] == expected == hashlib.sha256(archive.read_bytes()).hexdigest()
+          assert entry["rust_version"] == "1.95.0", entry
+          print("Published cargo-deny registry entry:", json.dumps(entry, sort_keys=True))
+          with tarfile.open(archive, "r:gz") as crate:
+              crate.extractall(temp, filter="data")
+          source = temp / "cargo-deny-0.22.3"
+          manifest = tomllib.loads((source / "Cargo.toml").read_text())["package"]
+          assert manifest["name"] == "cargo-deny" and manifest["version"] == "0.22.3"
+          assert manifest["rust-version"] == "1.95.0"
+          assert manifest["license"] == "MIT OR Apache-2.0"
+          assert manifest["repository"] == "https://github.com/EmbarkStudios/cargo-deny"
+          lock = source / "Cargo.lock"
+          packages = tomllib.loads(lock.read_text())["package"]
+          assert {p["version"] for p in packages if p["name"] == "sha2"} == {"0.11.3"}
+          for package in packages:
+              if package["name"] == "cargo-deny" and "source" not in package:
+                  assert package["version"] == "0.22.3"
+              else:
+                  assert package["source"] == "registry+https://github.com/rust-lang/crates.io-index", package
+                  assert len(package["checksum"]) == 64, package
+          print("Published tool lock SHA256:", hashlib.sha256(lock.read_bytes()).hexdigest())
+          print("Published tool lock packages:", len(packages))
+          print("Published tool lock: sha2 0.11.3; no sha2 0.11.2")
+          PY
+          set -o pipefail
+          cargo +1.100.1 fetch --locked --manifest-path "$RUNNER_TEMP/cargo-deny-0.22.3/Cargo.toml" 2>&1 | tee "$RUNNER_TEMP/cargo-deny-fetch.log"
+          if grep -Ei 'warning:.*yanked' "$RUNNER_TEMP/cargo-deny-fetch.log"; then
+            echo "Yanked dependency in published audit-tool graph"
+            exit 1
+          fi
+          cargo +1.100.1 metadata --locked --format-version 1 --manifest-path "$RUNNER_TEMP/cargo-deny-0.22.3/Cargo.toml" > "$RUNNER_TEMP/cargo-deny-metadata.json"
+          python3 - "$RUNNER_TEMP/cargo-deny-metadata.json" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              packages = json.load(handle)["packages"]
+          for package in sorted(packages, key=lambda p: (p["name"], p["version"])):
+              print("audit-tool graph", package["name"], package["version"],
+                    package["license"], package.get("rust_version"), package["source"])
+          PY
+          cargo +1.100.1 install --locked --version 0.22.3 cargo-deny 2>&1 | tee "$RUNNER_TEMP/cargo-deny-install.log"
+          if grep -Ei 'warning:.*yanked' "$RUNNER_TEMP/cargo-deny-install.log"; then
+            echo "Yanked dependency during audit-tool installation"
+            exit 1
+          fi
           cargo deny --version
+          test "$(cargo deny --version)" = "cargo-deny 0.22.3"
       - name: Check locked crate advisories, licenses and sources
         run: |
           # Keep policy in this owned workflow; no extra tracked configuration.
@@ -209,6 +273,8 @@ jobs:
           include-dev = true
           include-build = true
           allow = ["GPL-3.0-or-later", "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Unicode-DFS-2016", "Zlib", "CC0-1.0"]
+          # PD-001: exact crate/version; not a global license allowance.
+          exceptions = [{ crate = "target-lexicon@0.13.5", allow = ["Apache-2.0 WITH LLVM-exception"] }]
           [advisories]
           unmaintained = "all"
           yanked = "deny"
@@ -217,4 +283,6 @@ jobs:
           unknown-git = "deny"
           allow-registry = ["https://github.com/rust-lang/crates.io-index"]
           TOML
+          # Check the tool graph separately from the application graph, using the same policy.
+          cargo deny --manifest-path "$RUNNER_TEMP/cargo-deny-0.22.3/Cargo.toml" --locked --config "$RUNNER_TEMP/rs-notes-deny.toml" check advisories licenses sources
           cargo deny --locked --config "$RUNNER_TEMP/rs-notes-deny.toml" check advisories licenses sources
