@@ -1,0 +1,230 @@
+name: Core CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  formatting:
+    name: Formatting
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Toolchain and revision
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+      - run: cargo fmt --all -- --check
+
+  headless-core:
+    name: Headless core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Verify headless environment
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          uname -m
+          # This affects only the disposable CI runner, never the reference host.
+          for package in libgtk-4-dev libgtk-3-dev libadwaita-1-dev; do
+            if dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -qx 'install ok installed'; then
+              sudo apt-get purge -y "$package"
+            fi
+          done
+          for module in gtk4 gtk+-3.0 libadwaita-1; do
+            if pkg-config --exists "$module"; then
+              echo "Unexpected toolkit development module: $module"
+              exit 1
+            fi
+            echo "Not installed: $module"
+          done
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          rustup toolchain install 1.92.0 --profile minimal --target x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          rustc +1.92.0 --version
+      - name: Locked headless build and tests
+        run: |
+          test -f Cargo.lock
+          unset DISPLAY WAYLAND_DISPLAY
+          cargo build -p notes-core --locked
+          cargo test -p notes-core --locked
+          cargo +1.92.0 test -p notes-core --locked
+
+  workspace:
+    name: Workspace build, lint and tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Prepare native build dependencies
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          uname -m
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+          dpkg-query -W libgtk-4-dev libadwaita-1-dev libglib2.0-dev
+          pkg-config --modversion gtk4 libadwaita-1 glib-2.0
+          pkg-config --atleast-version=4.22 gtk4
+          pkg-config --atleast-version=1.9 libadwaita-1
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+      - name: Locked workspace checks
+        run: |
+          test -f Cargo.lock
+          cargo +1.100.1 check --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo build --workspace --locked
+          cargo test --workspace --locked
+
+  candidate-msrv:
+    name: Candidate MSRV
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Prepare native dependencies and candidate compiler
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+          pkg-config --modversion gtk4 libadwaita-1 glib-2.0
+          pkg-config --atleast-version=4.22 gtk4
+          pkg-config --atleast-version=1.9 libadwaita-1
+          rustup toolchain install 1.92.0 --profile minimal --target x86_64-unknown-linux-gnu
+          rustc +1.92.0 --version
+          cargo +1.92.0 --version
+      - run: |
+          test -f Cargo.lock
+          cargo +1.92.0 check --workspace --locked
+          cargo +1.92.0 test -p notes-core --locked
+
+  dependency-boundaries:
+    name: Dependency boundaries
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          cargo --version
+      - name: Bootstrap missing lockfile (temporary, fail closed)
+        run: |
+          if [ ! -f Cargo.lock ]; then
+            cargo +1.100.1 generate-lockfile
+            echo 'BEGIN GENERATED CARGO.LOCK'
+            cat Cargo.lock
+            echo 'END GENERATED CARGO.LOCK'
+            echo 'Commit the generated lockfile before verification.'
+            exit 1
+          fi
+      - name: Inspect locked graph and enforce workspace boundaries
+        run: |
+          test -f Cargo.lock
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          cargo tree --workspace --locked -e features
+          cargo tree -p notes-core --locked
+          python3 - "$RUNNER_TEMP/metadata.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              metadata = json.load(handle)
+          packages = {p["id"]: p for p in metadata["packages"]}
+          members = {packages[p]["name"]: p for p in metadata["workspace_members"]}
+          assert len(metadata["workspace_members"]) == 2
+          assert set(members) == {"notes-core", "notes-gtk"}, members
+          nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
+          core = members["notes-core"]
+          ui = members["notes-gtk"]
+          assert core in nodes[ui]["dependencies"], "missing GTK -> core edge"
+          assert any(t["name"] == "rs-notes" and "bin" in t["kind"]
+                     for t in packages[ui]["targets"]), "missing rs-notes binary"
+          pending = [core]
+          visited = set()
+          forbidden = ("gtk", "gdk", "gsk", "gio", "glib", "gobject", "libadwaita",
+                       "pango", "cairo", "graphene")
+          while pending:
+              package_id = pending.pop()
+              if package_id in visited:
+                  continue
+              visited.add(package_id)
+              name = packages[package_id]["name"]
+              assert name != "notes-gtk", "reverse dependency"
+              assert not name.startswith(forbidden), f"toolkit dependency in core: {name}"
+              pending.extend(nodes[package_id]["dependencies"])
+          for package_id, node in nodes.items():
+              name = packages[package_id]["name"]
+              features = set(node["features"])
+              if name == "gtk4":
+                  assert "v4_22" in features and "v4_24" not in features, features
+              if name == "libadwaita":
+                  assert "v1_9" in features and "v1_10" not in features, features
+              print(name, packages[package_id]["version"], packages[package_id]["license"],
+                    packages[package_id].get("rust_version"), sorted(features))
+          PY
+
+  dependency-audit:
+    name: Dependency security and licenses
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install pinned audit tool
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          test -f Cargo.lock
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          cargo install --locked --version 0.22.2 cargo-deny
+          cargo deny --version
+      - name: Check locked crate advisories, licenses and sources
+        run: |
+          # Keep policy in this owned workflow; no extra tracked configuration.
+          cat > "$RUNNER_TEMP/rs-notes-deny.toml" <<'TOML'
+          [licenses]
+          include-dev = true
+          include-build = true
+          allow = ["GPL-3.0-or-later", "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Unicode-DFS-2016", "Zlib", "CC0-1.0"]
+          [advisories]
+          unmaintained = "all"
+          yanked = "deny"
+          [sources]
+          unknown-registry = "deny"
+          unknown-git = "deny"
+          allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+          TOML
+          cargo deny --locked --config "$RUNNER_TEMP/rs-notes-deny.toml" check advisories licenses sources

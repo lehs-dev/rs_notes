@@ -1,0 +1,17 @@
+[package]
+name = "notes-gtk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "rs-notes"
+path = "src/main.rs"
+
+[dependencies]
+notes-core.workspace = true
+gtk.workspace = true
+adw.workspace = true
