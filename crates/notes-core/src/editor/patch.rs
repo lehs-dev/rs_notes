@@ -252,23 +252,52 @@ fn style_kind(style: BlockStyle) -> (u8, u64) {
 
 // A selection can cover several simple top-level blocks. Apply one logical
 // transaction while retaining their intervening whitespace and line endings.
-fn format_multiple_blocks(body: &str, projection: &DocumentProjection, raw: ByteRange, style: BlockStyle) -> Result<Patch, ErrorCode> {
+fn format_multiple_blocks(
+    body: &str,
+    projection: &DocumentProjection,
+    raw: ByteRange,
+    style: BlockStyle,
+) -> Result<Patch, ErrorCode> {
     let mut edits = Vec::new();
     for node in &projection.blocks {
-        if !intersects(raw, node.source) { continue; }
-        if !matches!(node.kind, NodeKind::Paragraph | NodeKind::Heading(1..=3) | NodeKind::Quote) {
+        if !intersects(raw, node.source) {
+            continue;
+        }
+        if !matches!(
+            node.kind,
+            NodeKind::Paragraph | NodeKind::Heading(1..=3) | NodeKind::Quote
+        ) {
             return Err(ErrorCode::UnsupportedEdit);
         }
         let line = line_range(body, node.source)?;
         let text = &body[line.start..line.end];
         let (indent, marker, _) = prefix(text);
-        let content = if matches!(node.kind, NodeKind::Paragraph) { indent } else { marker };
-        edits.push((line, format!("{}{}{}", &text[..indent], style_prefix(style), &text[content..])));
+        let content = if matches!(node.kind, NodeKind::Paragraph) {
+            indent
+        } else {
+            marker
+        };
+        edits.push((
+            line,
+            format!(
+                "{}{}{}",
+                &text[..indent],
+                style_prefix(style),
+                &text[content..]
+            ),
+        ));
     }
     let (first, _) = edits.first().ok_or(ErrorCode::InvalidSelection)?;
     let (last, _) = edits.last().ok_or(ErrorCode::InvalidSelection)?;
-    let range = ByteRange { start: first.start, end: last.end };
-    if projection.protected_ranges.iter().any(|protected| intersects(range, *protected)) {
+    let range = ByteRange {
+        start: first.start,
+        end: last.end,
+    };
+    if projection
+        .protected_ranges
+        .iter()
+        .any(|protected| intersects(range, *protected))
+    {
         return Err(ErrorCode::ProtectedRange);
     }
     let mut replacement = body[range.start..range.end].to_owned();
@@ -589,13 +618,12 @@ pub(super) fn rich_patch(
             let mut patch = Patch::new(raw, "\n\n---\n\n".into());
             patch.affected = structural_scope(projection, raw);
             patch.required_kind = Some((6, 0));
-            let separator = if selected.start == 0
-                || selected.start >= visible.trim_end_matches('\n').len()
-            {
-                ""
-            } else {
-                "\n"
-            };
+            let separator =
+                if selected.start == 0 || selected.start >= visible.trim_end_matches('\n').len() {
+                    ""
+                } else {
+                    "\n"
+                };
             patch.expected_visible = Some(visible_replacement(visible, selected, separator));
             patch
         }

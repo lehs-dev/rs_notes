@@ -477,7 +477,8 @@ impl EditorSession {
             } else {
                 super::mapping::markdown_copy(&self.body, projection, range).filter(|candidate| {
                     markdown::parse(candidate, ProjectionGeneration::new(0)).is_ok_and(|parsed| {
-                        parsed.derived.visible_text.trim_end_matches('\n') == plain.trim_end_matches('\n')
+                        parsed.derived.visible_text.trim_end_matches('\n')
+                            == plain.trim_end_matches('\n')
                     })
                 })
             }

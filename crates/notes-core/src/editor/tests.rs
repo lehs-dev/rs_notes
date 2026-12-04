@@ -502,7 +502,16 @@ fn trailing_empty_list_item_can_exit_without_losing_previous_item() {
     let receipt = ok(apply(&mut session, 4, 4, EditOperation::SplitBlock));
     assert_eq!(receipt.snapshot.body, "- task\n- ");
     let caret = receipt.snapshot.selection.focus;
-    assert_eq!(caret, receipt.snapshot.projection.as_ref().unwrap().visible_text.len());
+    assert_eq!(
+        caret,
+        receipt
+            .snapshot
+            .projection
+            .as_ref()
+            .unwrap()
+            .visible_text
+            .len()
+    );
     let receipt = ok(apply(&mut session, caret, caret, EditOperation::SplitBlock));
     assert_eq!(receipt.snapshot.body, "- task\n");
 }
@@ -510,13 +519,36 @@ fn trailing_empty_list_item_can_exit_without_losing_previous_item() {
 #[test]
 fn caret_typing_marks_survive_consecutive_literal_inserts() {
     let mut session = rich("");
-    ok(apply(&mut session, 0, 0, EditOperation::SetInlineMark { mark: Mark::Bold, enabled: true }));
-    let receipt = ok(apply(&mut session, 0, 0, EditOperation::InsertText { text: "hello".into() }));
+    ok(apply(
+        &mut session,
+        0,
+        0,
+        EditOperation::SetInlineMark {
+            mark: Mark::Bold,
+            enabled: true,
+        },
+    ));
+    let receipt = ok(apply(
+        &mut session,
+        0,
+        0,
+        EditOperation::InsertText {
+            text: "hello".into(),
+        },
+    ));
     assert_eq!(receipt.snapshot.body, "**hello**");
     let caret = receipt.snapshot.selection.focus;
-    let receipt = ok(apply(&mut session, caret, caret, EditOperation::InsertText { text: "!".into() }));
+    let receipt = ok(apply(
+        &mut session,
+        caret,
+        caret,
+        EditOperation::InsertText { text: "!".into() },
+    ));
     assert_eq!(receipt.snapshot.body, "**hello\\!**");
-    assert_eq!(receipt.snapshot.projection.as_ref().unwrap().visible_text, "hello!\n");
+    assert_eq!(
+        receipt.snapshot.projection.as_ref().unwrap().visible_text,
+        "hello!\n"
+    );
 }
 
 #[test]
@@ -538,9 +570,21 @@ fn rich_copy_retains_selected_markup_without_html_execution() {
 #[test]
 fn multiple_touched_paragraphs_format_in_one_transaction() {
     let mut session = rich("first\r\n\r\nsecond");
-    let receipt = ok(apply(&mut session, 1, 9, EditOperation::SetBlockStyle { style: BlockStyle::H2 }));
+    let receipt = ok(apply(
+        &mut session,
+        1,
+        9,
+        EditOperation::SetBlockStyle {
+            style: BlockStyle::H2,
+        },
+    ));
     assert_eq!(receipt.snapshot.body, "## first\r\n\r\n## second");
-    assert_eq!(mapping::nodes(&receipt.snapshot.projection.unwrap().blocks).filter(|node| matches!(node.kind, NodeKind::Heading(2))).count(), 2);
+    assert_eq!(
+        mapping::nodes(&receipt.snapshot.projection.unwrap().blocks)
+            .filter(|node| matches!(node.kind, NodeKind::Heading(2)))
+            .count(),
+        2
+    );
     assert_eq!(ok(session.undo()).snapshot.body, "first\r\n\r\nsecond");
 }
 
@@ -549,6 +593,13 @@ fn adjacent_delimiters_and_unicode_keep_unaffected_formatting() {
     let mut session = rich("**bold** *Tiếng* e\u{301}");
     let projection = session.snapshot().projection.unwrap();
     let start = projection.visible_text.find("Tiếng").unwrap();
-    let receipt = ok(apply(&mut session, start, start + "Tiếng".len(), EditOperation::InsertText { text: "Việt".into() }));
+    let receipt = ok(apply(
+        &mut session,
+        start,
+        start + "Tiếng".len(),
+        EditOperation::InsertText {
+            text: "Việt".into(),
+        },
+    ));
     assert_eq!(receipt.snapshot.body, "**bold** *Việt* e\u{301}");
 }
