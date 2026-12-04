@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use chrono::{DateTime, SecondsFormat, Utc};
 use sha2::{Digest, Sha256};
 use std::{fmt, str::FromStr};
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use unicode_normalization::UnicodeNormalization;
 
 /// Pure validation errors. No input content is embedded in the error.
@@ -47,7 +47,7 @@ impl fmt::Debug for Revision {
 
 /// UTC wall-clock timestamp, independent of revisions and monotonic counters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Timestamp(DateTime<Utc>);
+pub struct Timestamp(OffsetDateTime);
 
 impl Timestamp {
     /// Reads the system UTC clock. Tests can inject a private Clock implementation.
@@ -61,7 +61,17 @@ impl Timestamp {
 
     /// Canonical persistence representation, UTC with millisecond precision.
     pub fn to_rfc3339(self) -> String {
-        self.0.to_rfc3339_opts(SecondsFormat::Millis, true)
+        let value = self.0;
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+            value.year(),
+            value.month() as u8,
+            value.day(),
+            value.hour(),
+            value.minute(),
+            value.second(),
+            value.millisecond(),
+        )
     }
 
     /// Prevents local body edits from decreasing a previously committed timestamp.
@@ -74,9 +84,14 @@ impl FromStr for Timestamp {
     type Err = ValidationError;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        DateTime::parse_from_rfc3339(input)
-            .map(|value| Self(value.with_timezone(&Utc)))
-            .map_err(|_| ValidationError::InvalidTimestamp)
+        let value = OffsetDateTime::parse(input, &Rfc3339)
+            .map_err(|_| ValidationError::InvalidTimestamp)?
+            .checked_to_offset(UtcOffset::UTC)
+            .ok_or(ValidationError::InvalidTimestamp)?;
+        if !(0..=9999).contains(&value.year()) {
+            return Err(ValidationError::InvalidTimestamp);
+        }
+        Ok(Self(value))
     }
 }
 
@@ -88,7 +103,7 @@ pub(crate) struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> Timestamp {
-        Timestamp(Utc::now())
+        Timestamp(OffsetDateTime::now_utc())
     }
 }
 

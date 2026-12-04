@@ -75,6 +75,21 @@ fn utc_offset_parsing_and_millisecond_format() {
     let t: Timestamp = "2026-01-01T07:00:00.123+07:00".parse().unwrap();
     assert_eq!(t.to_rfc3339(), "2026-01-01T00:00:00.123Z");
     assert!("not a timestamp".parse::<Timestamp>().is_err());
+    assert!("2026-02-30T00:00:00Z".parse::<Timestamp>().is_err());
+    assert_eq!(
+        "1969-12-31T23:59:59.999Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_rfc3339(),
+        "1969-12-31T23:59:59.999Z"
+    );
+    assert_eq!(
+        "2026-01-01T00:01:00+07:00"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_rfc3339(),
+        "2025-12-31T17:01:00.000Z"
+    );
 }
 
 #[test]
