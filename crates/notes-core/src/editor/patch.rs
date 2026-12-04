@@ -508,10 +508,11 @@ pub(super) fn rich_patch(
     } else {
         match to_source(body, projection, selected) {
             Ok(raw) => raw,
-            Err(ErrorCode::UnsupportedEdit | ErrorCode::ProtectedRange)
-                if let EditOperation::SetInlineMark { mark, enabled } = operation =>
-            {
-                return mixed_mark_patch(body, projection, selected, *mark, *enabled);
+            Err(code @ (ErrorCode::UnsupportedEdit | ErrorCode::ProtectedRange)) => {
+                if let EditOperation::SetInlineMark { mark, enabled } = operation {
+                    return mixed_mark_patch(body, projection, selected, *mark, *enabled);
+                }
+                return Err(code);
             }
             Err(code) => return Err(code),
         }
