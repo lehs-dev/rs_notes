@@ -48,6 +48,7 @@ pub(crate) struct DerivedText {
 }
 
 /// Source is borrowed unchanged; a projection never authorizes a write.
+#[allow(dead_code, reason = "Shared parser result consumed by CORE-010/006/007; exercised by CORE-005 fixtures")]
 pub(crate) struct ParsedMarkdown<'a> {
     pub source: &'a str,
     pub derived: DerivedText,
@@ -290,7 +291,6 @@ impl Walk<'_> {
                     | NodeValue::HtmlInline(_)
                     | NodeValue::Image(_)
                     | NodeValue::Table(_)
-                    | NodeValue::ThematicBreak(_)
             )
             || matches!(kind, NodeKind::Opaque);
         if matches!(value, NodeValue::Link(_)) && !inherited_protection {
@@ -303,10 +303,8 @@ impl Walk<'_> {
                 self.fail_mapping(SourceOnlyReason::SharedReference);
             }
         }
-        if protected && !inherited_protection {
-            if let Some(range) = span {
-                self.protected.push(range);
-            }
+        if protected && !inherited_protection && let Some(range) = span {
+            self.protected.push(range);
         }
         let opaque = inherited_protection || protected;
         let mut children = Vec::new();
@@ -333,13 +331,11 @@ impl Walk<'_> {
             | NodeValue::FrontMatter(_) => {}
             _ => {
                 for child in node.children() {
-                    if !opaque {
-                        if let Some(range) = self.span(child.data().sourcepos) {
-                            if range.start < last_child_end {
-                                self.fail_mapping(SourceOnlyReason::AmbiguousMapping);
-                            }
-                            last_child_end = last_child_end.max(range.end);
+                    if !opaque && let Some(range) = self.span(child.data().sourcepos) {
+                        if range.start < last_child_end {
+                            self.fail_mapping(SourceOnlyReason::AmbiguousMapping);
                         }
+                        last_child_end = last_child_end.max(range.end);
                     }
                     if let Some(projected) = self.visit(child, depth + 1, span, opaque)? {
                         children.push(projected);
