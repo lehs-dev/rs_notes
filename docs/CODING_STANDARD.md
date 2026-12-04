@@ -1,0 +1,23 @@
+# Coding standard
+
+S05 approved on 2026-12-05 (commit 9d2e2e3) | Rust + GTK4/libadwaita | applies after approved merge. [Architecture](ARCHITECTURE.md) and [API](API_CONTRACT.md) govern dependency/ownership. Do not change shared contracts without review.
+
+## Rust
+- Rust edition/toolchain/MSRV selected and recorded during approved platform/bootstrap task; use stable compatible dependencies and checked-in Cargo.lock. Workspace metadata, edition and versions shared, one owner. Do not guess versions from examples.
+- rustfmt default workspace, Clippy workspace all targets with warnings denied (document scoped, justified lint exemptions; never broad suppressions). snake_case items/modules, UpperCamelCase types, SCREAMING_SNAKE_CASE constants, explicit domain newtypes; no primitive-string identity confusion.
+- Prefer owned values at thread/async boundaries, borrowing within pure logic, immutable snapshots, enums for valid states, typed Result. Avoid unnecessary clones/Arc/Mutex; measure large snapshots. No global mutable state, generic abstraction without real need, or duplicated service logic. Keep functions focused and visibility minimal; public API only deliberate exports.
+- No unwrap/expect/panic on user data, filesystem, parser, DB, queue, clipboard, portal or recoverable input. Tests may use clear assertions/expect; impossible invariant panic only justified and reviewed. Use checked counters/size arithmetic, no silent truncation; propagate typed error with safe context, preserve effect semantics. Avoid unsafe; if necessary audited small encapsulated wrapper, documented SAFETY invariants and tests, human approval for material security risk. No unbounded recursion/input expansion.
+- Comments explain why/invariants not obvious syntax; rustdoc public API with inputs, effects, errors, thread/ownership and safety assumptions. Stable requirement IDs in tests/docs; names describe scenario. No large commented dead code or fake TODO implementation claiming done.
+- Dependencies added only when needed, evaluate maintenance/license/security/feature footprint. Prefer standard library where clear; no GTK/GIO/GLib in core, no WebKit/Relm4/Tokio requirement. Review transitive license and advisory report; don't disable checks. No network runtime dependency for notes.
+
+## Module rules
+Domain pure; markdown/editor core pure; services coordinate storage/search; runtime owns serialized worker/lock/SQLite. GTK uses public facade, never bypasses storage rules. Keep filesystem and SQL inside assigned infrastructure; validate paths and bind parameters. Revision SHA-256 exact bytes, location token, generation and epoch are distinct. Use journal/atomic write/no-replace semantics in storage spec; do not assume rename CAS. Errors reflect actual commit effect; preserve draft and unsupported Markdown. Rebuild index must never change source. Do not log content.
+
+## GTK
+All widget/GObject interaction on GTK main thread. No blocking IO, recv/join, expensive parsing or SQLite in callbacks. Weak references or explicit disconnect for signal closures/lifetimes; avoid retain cycles, stale callbacks after window destruction. Tag async replies with scope, session/generation/request; route through controller/bridge. Keep widgets presentation-focused, state single owner. Native libadwaita appearance/spacing/accessibility, no macOS chrome. Use logical pixels, adapt layout without loss; keyboard focus/IME preserved. Use standard actions for menus/shortcuts, localize user-visible strings via gettext, plurals/context, no concatenated translation fragments. Accessible names on icon buttons, semantic roles, no color-only status. UI never handles private paths/credentials in logs.
+
+## Editor
+One canonical Markdown draft; GTK TextBuffer is projection. Offset mapping checked (UTF-8 bytes vs GTK chars vs grapheme), source ranges validated, preserve opaque content and untouched bytes. Logical transactions for format/task/IME/undo, no direct source regeneration from get_text. No lossy mode switch or silent unsupported deletion. Reentrancy guard, stale projection rejection; tests for supported subset and safe fallback. PoC before freezing editor contract. No unsafe rendering of HTML or remote loads.
+
+## Repository hygiene
+Commit only required source, tests, fixtures, docs, manifests and assets with provenance. No target/, local config/cache, private libraries, crash dumps, tokens or personal data. Generated files have documented regeneration command. Keep docs consistent with approved contracts, not unilateral policy changes. Review checklist: correctness, complexity, errors, data safety, access, accessibility, localization, test coverage, ownership and no unrelated changes.
