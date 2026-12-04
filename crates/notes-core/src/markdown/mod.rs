@@ -185,14 +185,23 @@ fn escaped_segments(raw: &str, visible: &str) -> Option<Vec<(ByteRange, ByteRang
     let mut escaped = false;
     while let Some((start, ch)) = chars.next() {
         let visible_start = decoded.len();
-        let value = if ch == '\\' && chars.peek().is_some_and(|(_, ch)| ch.is_ascii_punctuation()) {
+        let value = if ch == '\\'
+            && chars
+                .peek()
+                .is_some_and(|(_, ch)| ch.is_ascii_punctuation())
+        {
             escaped = true;
             chars.next()?.1
-        } else { ch };
+        } else {
+            ch
+        };
         decoded.push(value);
         let end = chars.peek().map_or(raw.len(), |(offset, _)| *offset);
         let source = ByteRange { start, end };
-        let text = ByteRange { start: visible_start, end: decoded.len() };
+        let text = ByteRange {
+            start: visible_start,
+            end: decoded.len(),
+        };
         if let Some((previous_raw, previous_text)) = segments.last_mut()
             && previous_raw.end == source.start
             && previous_text.end == text.start
@@ -203,7 +212,9 @@ fn escaped_segments(raw: &str, visible: &str) -> Option<Vec<(ByteRange, ByteRang
             previous_text.end = text.end;
         } else {
             segments.push((source, text));
-            if segments.len() > MAX_NODES { return None; }
+            if segments.len() > MAX_NODES {
+                return None;
+            }
         }
     }
     (escaped && decoded == visible).then_some(segments)
@@ -246,13 +257,20 @@ impl Walk<'_> {
                 SourceRepresentation::Source(range)
             }
             Some(range) if range.start >= self.last_source_end => {
-                if let Some(segments) = escaped_segments(&self.source[range.start..range.end], text) {
+                if let Some(segments) = escaped_segments(&self.source[range.start..range.end], text)
+                {
                     // Every decoded escape maps to its full raw token; ordinary
                     // neighboring UTF-8 bytes remain independently editable.
                     for (raw, visible) in segments {
                         self.mapping.push(SourceMapEntry {
-                            visible: ByteRange { start: start + visible.start, end: start + visible.end },
-                            representation: SourceRepresentation::Source(ByteRange { start: range.start + raw.start, end: range.start + raw.end }),
+                            visible: ByteRange {
+                                start: start + visible.start,
+                                end: start + visible.end,
+                            },
+                            representation: SourceRepresentation::Source(ByteRange {
+                                start: range.start + raw.start,
+                                end: range.start + raw.end,
+                            }),
                         });
                     }
                     self.last_source_end = range.end;

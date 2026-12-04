@@ -160,18 +160,34 @@ fn mapped_offset(raw: ByteRange, visible: ByteRange, offset: usize) -> Option<us
 }
 
 fn literal_mappings(projection: &DocumentProjection) -> Vec<(ByteRange, ByteRange)> {
-    projection.mapping.iter().filter_map(|entry| {
-        if let SourceRepresentation::Source(raw) = entry.representation { Some((raw, entry.visible)) } else { None }
-    }).collect()
+    projection
+        .mapping
+        .iter()
+        .filter_map(|entry| {
+            if let SourceRepresentation::Source(raw) = entry.representation {
+                Some((raw, entry.visible))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
-fn visible_for_raw(projection: &DocumentProjection, entries: &[(ByteRange, ByteRange)], raw: ByteRange) -> Option<String> {
+fn visible_for_raw(
+    projection: &DocumentProjection,
+    entries: &[(ByteRange, ByteRange)],
+    raw: ByteRange,
+) -> Option<String> {
     let mut result = String::new();
     let mut cursor = raw.start;
     let index = entries.partition_point(|(span, _)| span.end <= cursor);
     for &(span, visible) in &entries[index..] {
-        if cursor == raw.end { break; }
-        if span.start > cursor { return None; }
+        if cursor == raw.end {
+            break;
+        }
+        if span.start > cursor {
+            return None;
+        }
         let end = span.end.min(raw.end);
         let a = mapped_offset(span, visible, cursor)?;
         let b = mapped_offset(span, visible, end)?;
@@ -181,22 +197,50 @@ fn visible_for_raw(projection: &DocumentProjection, entries: &[(ByteRange, ByteR
     (cursor == raw.end).then_some(result)
 }
 
-pub(super) fn verify_untouched_text(old: &DocumentProjection, new: &DocumentProjection, affected: ByteRange, patch: ByteRange, replacement_len: usize) -> Result<(), ErrorCode> {
+pub(super) fn verify_untouched_text(
+    old: &DocumentProjection,
+    new: &DocumentProjection,
+    affected: ByteRange,
+    patch: ByteRange,
+    replacement_len: usize,
+) -> Result<(), ErrorCode> {
     let before = literal_mappings(old);
     let after = literal_mappings(new);
-    let shift = |offset: usize| offset.checked_sub(patch.end - patch.start).and_then(|n| n.checked_add(replacement_len));
+    let shift = |offset: usize| {
+        offset
+            .checked_sub(patch.end - patch.start)
+            .and_then(|n| n.checked_add(replacement_len))
+    };
     for &(raw, visible) in &before {
         for part in [
-            ByteRange { start: raw.start, end: raw.end.min(affected.start) },
-            ByteRange { start: raw.start.max(affected.end), end: raw.end },
+            ByteRange {
+                start: raw.start,
+                end: raw.end.min(affected.start),
+            },
+            ByteRange {
+                start: raw.start.max(affected.end),
+                end: raw.end,
+            },
         ] {
-            if part.start >= part.end { continue; }
+            if part.start >= part.end {
+                continue;
+            }
             let a = mapped_offset(raw, visible, part.start).ok_or(ErrorCode::UnsupportedEdit)?;
             let b = mapped_offset(raw, visible, part.end).ok_or(ErrorCode::UnsupportedEdit)?;
-            let mapped = if part.end <= patch.start { part } else if part.start >= patch.end {
-                ByteRange { start: shift(part.start).ok_or(ErrorCode::InternalInvariant)?, end: shift(part.end).ok_or(ErrorCode::InternalInvariant)? }
-            } else { return Err(ErrorCode::InternalInvariant); };
-            let expected = old.visible_text.get(a..b).ok_or(ErrorCode::InvalidSelection)?;
+            let mapped = if part.end <= patch.start {
+                part
+            } else if part.start >= patch.end {
+                ByteRange {
+                    start: shift(part.start).ok_or(ErrorCode::InternalInvariant)?,
+                    end: shift(part.end).ok_or(ErrorCode::InternalInvariant)?,
+                }
+            } else {
+                return Err(ErrorCode::InternalInvariant);
+            };
+            let expected = old
+                .visible_text
+                .get(a..b)
+                .ok_or(ErrorCode::InvalidSelection)?;
             if visible_for_raw(new, &after, mapped).as_deref() != Some(expected) {
                 return Err(ErrorCode::UnsupportedEdit);
             }
