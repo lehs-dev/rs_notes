@@ -2,7 +2,7 @@
 use super::mapping::{ordered, to_source, to_visible};
 use super::patch::{Patch, rich_patch, verify};
 use super::*;
-use crate::api::{DraftGeneration, ErrorCode, ErrorContext, ProjectionGeneration};
+use crate::api::{DraftGeneration, ErrorCode, ProjectionGeneration};
 use crate::domain::validate_body;
 use crate::markdown;
 use std::collections::VecDeque;
@@ -37,7 +37,7 @@ pub struct EditorSession {
 fn error(code: ErrorCode, candidate: Option<String>) -> EditorError {
     EditorError {
         code,
-        safe_context: Box::new(ErrorContext::default()),
+        safe_context: Box::default(),
         recovery_candidate: candidate,
     }
 }

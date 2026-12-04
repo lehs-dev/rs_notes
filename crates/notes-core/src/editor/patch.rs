@@ -210,6 +210,20 @@ fn enclosing(projection: &DocumentProjection, raw: ByteRange, kind: u8) -> Optio
         .min_by_key(|node| node.source.end - node.source.start)
 }
 
+// A structural operation may split or join the enclosing top-level
+// containers. Include precisely those touching the patch; the source patch
+// itself remains minimal and protected spans remain individually checked.
+fn structural_scope(projection: &DocumentProjection, patch: ByteRange) -> ByteRange {
+    let mut affected = patch;
+    for node in &projection.blocks {
+        if node.source.start <= patch.end && patch.start <= node.source.end {
+            affected.start = affected.start.min(node.source.start);
+            affected.end = affected.end.max(node.source.end);
+        }
+    }
+    affected
+}
+
 fn safe_target(target: &str) -> bool {
     ["http://", "https://", "mailto:"]
         .iter()
@@ -474,6 +488,9 @@ pub(super) fn rich_patch(
                     return Err(ErrorCode::UnsupportedEdit);
                 };
                 let mut patch = Patch::new(raw_removed, String::new());
+                if &visible[previous..selected.start] == "\n" {
+                    patch.affected = structural_scope(projection, raw_removed);
+                }
                 patch.expected_visible = Some(visible_replacement(visible, removed, ""));
                 patch
             }
@@ -505,10 +522,8 @@ pub(super) fn rich_patch(
                 old[indent.min(2)..].to_owned()
             };
             let mut patch = Patch::new(line, replacement);
-            // List containers span sibling lines and can change shape as intended.
-            if let Some(list) = enclosing(projection, raw, 3) {
-                patch.affected = list.source;
-            }
+            // Include the outer list, not only an inner item/list.
+            patch.affected = structural_scope(projection, line);
             patch.expected_visible = Some(visible.clone());
             patch.required_kind = Some((
                 4,
@@ -525,8 +540,16 @@ pub(super) fn rich_patch(
                 return Err(ErrorCode::UnsupportedEdit);
             }
             let mut patch = Patch::new(raw, "\n\n---\n\n".into());
+            patch.affected = structural_scope(projection, raw);
             patch.required_kind = Some((6, 0));
-            patch.expected_visible = Some(visible_replacement(visible, selected, "\n"));
+            let separator = if selected.start == 0
+                || selected.start >= visible.trim_end_matches('\n').len()
+            {
+                ""
+            } else {
+                "\n"
+            };
+            patch.expected_visible = Some(visible_replacement(visible, selected, separator));
             patch
         }
         EditOperation::SetLink { label, target } => {

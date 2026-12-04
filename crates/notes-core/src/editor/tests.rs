@@ -3,6 +3,7 @@
 use super::*;
 use crate::api::ErrorCode;
 
+#[track_caller]
 fn ok<T>(result: Result<T, EditorError>) -> T {
     match result {
         Ok(value) => value,
