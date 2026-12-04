@@ -29,7 +29,9 @@ impl LineIndex {
     pub(super) fn range(&self, source: &str, position: Sourcepos) -> Option<ByteRange> {
         let first = self.0.get(position.start.line.checked_sub(1)?)?;
         let last = self.0.get(position.end.line.checked_sub(1)?)?;
-        let start = first.start.checked_add(position.start.column.checked_sub(1)?)?;
+        let start = first
+            .start
+            .checked_add(position.start.column.checked_sub(1)?)?;
         let end = last.start.checked_add(position.end.column)?;
         if start > first.end || end > last.end {
             return None;

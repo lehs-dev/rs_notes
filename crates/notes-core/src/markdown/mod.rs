@@ -6,8 +6,14 @@
 //! are validated, and unsupported/ambiguous syntax stays protected or Source-only.
 
 use crate::domain::{ByteRange, ProjectionGeneration, validate_body};
-use crate::editor::{DocumentNode, DocumentProjection, NodeId, NodeKind, SourceMapEntry, SourceRepresentation};
-use comrak::{Arena, Node, Options, nodes::{ListType, NodeValue, Sourcepos}, try_parse_document};
+use crate::editor::{
+    DocumentNode, DocumentProjection, NodeId, NodeKind, SourceMapEntry, SourceRepresentation,
+};
+use comrak::{
+    Arena, Node, Options,
+    nodes::{ListType, NodeValue, Sourcepos},
+    try_parse_document,
+};
 use std::cell::Cell;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -62,12 +68,32 @@ fn options() -> Options<'static> {
 /// Parse without changing input, deriving display text and a conservative
 /// source projection in one traversal. Consumers must not substitute an
 /// empty result on error or treat a missing projection as an editable one.
-#[allow(dead_code, reason = "CORE-005 owns this entry point; runtime consumers arrive in CORE-010/006/007")]
-pub(crate) fn parse(source: &str, generation: ProjectionGeneration) -> Result<ParsedMarkdown<'_>, MarkdownError> {
-    parse_with_limits(source, generation, MAX_SOURCE_BYTES, MAX_NODES, MAX_DEPTH, MAX_CANCEL_CHECKS)
+#[allow(
+    dead_code,
+    reason = "CORE-005 owns this entry point; runtime consumers arrive in CORE-010/006/007"
+)]
+pub(crate) fn parse(
+    source: &str,
+    generation: ProjectionGeneration,
+) -> Result<ParsedMarkdown<'_>, MarkdownError> {
+    parse_with_limits(
+        source,
+        generation,
+        MAX_SOURCE_BYTES,
+        MAX_NODES,
+        MAX_DEPTH,
+        MAX_CANCEL_CHECKS,
+    )
 }
 
-fn parse_with_limits(source: &str, generation: ProjectionGeneration, max_bytes: usize, max_nodes: usize, max_depth: usize, max_checks: usize) -> Result<ParsedMarkdown<'_>, MarkdownError> {
+fn parse_with_limits(
+    source: &str,
+    generation: ProjectionGeneration,
+    max_bytes: usize,
+    max_nodes: usize,
+    max_depth: usize,
+    max_checks: usize,
+) -> Result<ParsedMarkdown<'_>, MarkdownError> {
     validate_body(source).map_err(|_| MarkdownError::InvalidBody)?;
     if source.len() > max_bytes {
         return Err(MarkdownError::ResourceLimit);
@@ -78,7 +104,8 @@ fn parse_with_limits(source: &str, generation: ProjectionGeneration, max_bytes: 
         let count = checks.get().saturating_add(1);
         checks.set(count);
         count > max_checks
-    }).map_err(|_| MarkdownError::ResourceLimit)?;
+    })
+    .map_err(|_| MarkdownError::ResourceLimit)?;
     let mut walk = Walk {
         source,
         lines: LineIndex::new(source),
@@ -125,7 +152,12 @@ fn parse_with_limits(source: &str, generation: ProjectionGeneration, max_bytes: 
     } else {
         None
     };
-    Ok(ParsedMarkdown { source, derived, projection, source_only_reason: reason })
+    Ok(ParsedMarkdown {
+        source,
+        derived,
+        projection,
+        source_only_reason: reason,
+    })
 }
 
 fn derive(text: &str) -> DerivedText {
@@ -133,7 +165,11 @@ fn derive(text: &str) -> DerivedText {
     let title = lines.next().map(str::to_owned);
     let remainder = lines.collect::<Vec<_>>().join(" ");
     let preview = remainder.graphemes(true).take(PREVIEW_GRAPHEMES).collect();
-    DerivedText { title, preview, visible_text: text.to_owned() }
+    DerivedText {
+        title,
+        preview,
+        visible_text: text.to_owned(),
+    }
 }
 
 struct Walk<'a> {
@@ -165,8 +201,10 @@ impl Walk<'_> {
         let start = self.text.len();
         self.text.push_str(text);
         let representation = match source {
-            Some(range) if self.source.get(range.start..range.end) == Some(text)
-                && range.start >= self.last_source_end => {
+            Some(range)
+                if self.source.get(range.start..range.end) == Some(text)
+                    && range.start >= self.last_source_end =>
+            {
                 self.last_source_end = range.end;
                 SourceRepresentation::Source(range)
             }
@@ -176,7 +214,13 @@ impl Walk<'_> {
             }
             None => SourceRepresentation::Generated,
         };
-        self.mapping.push(SourceMapEntry { visible: ByteRange { start, end: self.text.len() }, representation });
+        self.mapping.push(SourceMapEntry {
+            visible: ByteRange {
+                start,
+                end: self.text.len(),
+            },
+            representation,
+        });
     }
 
     fn line_break(&mut self) {
@@ -185,8 +229,17 @@ impl Walk<'_> {
         }
     }
 
-    fn visit(&mut self, node: Node<'_>, depth: usize, parent: Option<ByteRange>, inherited_protection: bool) -> Result<Option<DocumentNode>, MarkdownError> {
-        self.nodes = self.nodes.checked_add(1).ok_or(MarkdownError::ResourceLimit)?;
+    fn visit(
+        &mut self,
+        node: Node<'_>,
+        depth: usize,
+        parent: Option<ByteRange>,
+        inherited_protection: bool,
+    ) -> Result<Option<DocumentNode>, MarkdownError> {
+        self.nodes = self
+            .nodes
+            .checked_add(1)
+            .ok_or(MarkdownError::ResourceLimit)?;
         if self.nodes > self.max_nodes || depth > self.max_depth {
             return Err(MarkdownError::ResourceLimit);
         }
@@ -195,7 +248,8 @@ impl Walk<'_> {
         let span = self.span(data.sourcepos);
         if !inherited_protection {
             match span {
-                Some(range) if parent.is_none_or(|p| p.start <= range.start && range.end <= p.end) => {}
+                Some(range)
+                    if parent.is_none_or(|p| p.start <= range.start && range.end <= p.end) => {}
                 _ => self.fail_mapping(SourceOnlyReason::AmbiguousMapping),
             }
         }
@@ -203,9 +257,14 @@ impl Walk<'_> {
         let kind = match value {
             NodeValue::Paragraph => NodeKind::Paragraph,
             NodeValue::Heading(h) => NodeKind::Heading(h.level),
-            NodeValue::List(list) => NodeKind::List { ordered: list.list_type == ListType::Ordered, start: (list.list_type == ListType::Ordered).then_some(list.start as u64) },
+            NodeValue::List(list) => NodeKind::List {
+                ordered: list.list_type == ListType::Ordered,
+                start: (list.list_type == ListType::Ordered).then_some(list.start as u64),
+            },
             NodeValue::Item(_) => NodeKind::ListItem { task: None },
-            NodeValue::TaskItem(task) => NodeKind::ListItem { task: Some(task.symbol.is_some()) },
+            NodeValue::TaskItem(task) => NodeKind::ListItem {
+                task: Some(task.symbol.is_some()),
+            },
             NodeValue::BlockQuote => NodeKind::Quote,
             NodeValue::ThematicBreak(_) => NodeKind::Rule,
             NodeValue::CodeBlock(_) => NodeKind::CodeBlock,
@@ -214,16 +273,30 @@ impl Walk<'_> {
             NodeValue::Strong(_) => NodeKind::Strong,
             NodeValue::Strikethrough(_) => NodeKind::Strike,
             NodeValue::Code(_) => NodeKind::Code,
-            NodeValue::Link(link) => NodeKind::Link { target: link.url.clone() },
-            NodeValue::Image(link) => NodeKind::Image { target: link.url.clone() },
+            NodeValue::Link(link) => NodeKind::Link {
+                target: link.url.clone(),
+            },
+            NodeValue::Image(link) => NodeKind::Image {
+                target: link.url.clone(),
+            },
             NodeValue::SoftBreak | NodeValue::LineBreak => NodeKind::Break,
             _ => NodeKind::Opaque,
         };
         let protected = matches!(value, NodeValue::Heading(h) if h.level > 3)
-            || matches!(value, NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_) | NodeValue::HtmlInline(_) | NodeValue::Image(_) | NodeValue::Table(_) | NodeValue::ThematicBreak(_))
+            || matches!(
+                value,
+                NodeValue::CodeBlock(_)
+                    | NodeValue::HtmlBlock(_)
+                    | NodeValue::HtmlInline(_)
+                    | NodeValue::Image(_)
+                    | NodeValue::Table(_)
+                    | NodeValue::ThematicBreak(_)
+            )
             || matches!(kind, NodeKind::Opaque);
         if matches!(value, NodeValue::Link(_)) && !inherited_protection {
-            let inline = span.and_then(|r| self.source.get(r.start..r.end)).is_some_and(|s| s.starts_with('[') && s.contains("](") && s.ends_with(')'));
+            let inline = span
+                .and_then(|r| self.source.get(r.start..r.end))
+                .is_some_and(|s| s.starts_with('[') && s.contains("](") && s.ends_with(')'));
             if !inline {
                 // Includes reference definitions and generated autolinks.
                 // Derivation still uses the true parser label, never destination.
@@ -254,7 +327,10 @@ impl Walk<'_> {
             }
             NodeValue::CodeBlock(code) => self.append(&code.literal, None),
             NodeValue::SoftBreak | NodeValue::LineBreak => self.append("\n", None),
-            NodeValue::HtmlBlock(_) | NodeValue::HtmlInline(_) | NodeValue::ThematicBreak(_) | NodeValue::FrontMatter(_) => {},
+            NodeValue::HtmlBlock(_)
+            | NodeValue::HtmlInline(_)
+            | NodeValue::ThematicBreak(_)
+            | NodeValue::FrontMatter(_) => {}
             _ => {
                 for child in node.children() {
                     if !opaque {
@@ -271,7 +347,19 @@ impl Walk<'_> {
                 }
             }
         }
-        if matches!(value, NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::Item(_) | NodeValue::TaskItem(_) | NodeValue::BlockQuote | NodeValue::CodeBlock(_) | NodeValue::ThematicBreak(_) | NodeValue::HtmlBlock(_) | NodeValue::TableRow(_) | NodeValue::Table(_)) {
+        if matches!(
+            value,
+            NodeValue::Paragraph
+                | NodeValue::Heading(_)
+                | NodeValue::Item(_)
+                | NodeValue::TaskItem(_)
+                | NodeValue::BlockQuote
+                | NodeValue::CodeBlock(_)
+                | NodeValue::ThematicBreak(_)
+                | NodeValue::HtmlBlock(_)
+                | NodeValue::TableRow(_)
+                | NodeValue::Table(_)
+        ) {
             self.line_break();
         }
         if matches!(value, NodeValue::TableCell) && !self.text.ends_with([' ', '\n']) {
@@ -282,7 +370,12 @@ impl Walk<'_> {
         if inherited_protection {
             return Ok(None);
         }
-        Ok(span.map(|source| DocumentNode { id, kind, source, children }))
+        Ok(span.map(|source| DocumentNode {
+            id,
+            kind,
+            source,
+            children,
+        }))
     }
 }
 
