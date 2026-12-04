@@ -1,6 +1,6 @@
 # Product specification
 
-Version 0.2.0 — S01 approved baseline, 2026-12-05. Accepted decisions are in [ADRs](adr/README.md); S02 UX/acceptance criteria and S03 data/storage/editor baseline approved on 2026-12-05; S04 architecture/API approved on 2026-12-05; S05 governance and final specification baseline approved on 2026-12-05 (commit 9d2e2e3). Original baseline merged in PR #1; CORE-000 TD-001–012 and CF-001–007 approved, amendment merge pending; compatibility and PoC gates remain open.
+Version 0.2.0 — S01 approved baseline, 2026-12-05. Accepted decisions are in [ADRs](adr/README.md); S02 UX/acceptance criteria and S03 data/storage/editor baseline approved on 2026-12-05; S04 architecture/API approved on 2026-12-05; S05 governance and final specification baseline approved on 2026-12-05 (commit 9d2e2e3). Original baseline merged in PR #1; CORE-000 TD-001–012 and CF-001–007 approved, amendment merged in PR #2 at 54d8bd06ea707fe581812da42f132c675a58c225; CORE-000 documentation closure verified, compatibility and PoC gates remain open.
 
 ## Vision
 RS Notes is a native personal note-taking application for Linux GNOME/Wayland, inspired by Apple Notes without copying macOS chrome. Native-first, local-first, Markdown-first, simplicity, privacy, extensibility and data integrity are guiding principles. Personal single-user use is the initial target; offline operation and no account or service dependency are proposed baseline requirements.

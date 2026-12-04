@@ -1,24 +1,62 @@
 # Task registry
 
-S05 approved on 2026-12-05 (commit 9d2e2e3); initial handover state. This is the shared planning ledger, NOT a Task Package list or authorization to implement. Task Planner (Session 02) owns actual task decomposition and updates after approved baseline merge.
+Planner-owned ledger, not an assignment. Revision 2 (PRV-001–011) approved by Human on 2026-12-05. See [CORE_PLAN](CORE_PLAN.md) for scopes, DAG, 51 AC-CF mappings, gates and ownership.
 
-## Specification status
-| Stage | Status |
-|---|---|
-| S01 | 12 ADRs accepted; product/roadmap baseline approved |
-| S02 | Approved, commit 9ede84b |
-| S03 | Approved, commit d265a62; PoC gates remain |
-| S04 | Approved, commit 9a968c8; signatures not compiled |
-| S05 | Approved, commit 9d2e2e3 |
-| Baseline merge | Pending explicit merge authorization; Human Orchestrator alone approves |
-| Implementation | Not started; no task IDs assigned, no build/test |
-See [index](INDEX.md) and PR #1 for current status. After merge, Planner records actual main SHA; never use unmerged PR head as the implementation base.
+## Baseline
+- S01–S05 approved and [PR #1](https://github.com/lehs-dev/rs_notes/pull/1) merged at `ff73cd9d24722dc1ca3034030ee6c62cb4f9edd4`.
+- TD-001–012 and CF-001–007 approved; [PR #2](https://github.com/lehs-dev/rs_notes/pull/2) merged at `54d8bd06ea707fe581812da42f132c675a58c225`, verified by Planner.
+- CORE-000 Verified (documentation/decision only); G0 passed. All implementation gates and 51 AC-CF Not run.
+- Planning merge and explicit assignment required before CORE-001 Ready; exact execution base still unassigned.
 
 ## Task status vocabulary
-Proposed → Ready (approved scope, dependencies merged, base/owner set) → In Progress → PR Open → Review/Changes Requested → Approved (human/review evidence) → Merged (actual merge SHA) → Verified (integrated checks). Blocked with reason/owner may occur at any stage; Canceled with human decision. A PR or worker report alone is not merged/verified. Planner updates ledger on repo evidence; no fabricated status.
 
-## Registry fields
-Task ID, title, milestone, role/owner, dependency IDs and merge SHAs, base SHA, allowed paths, status, branch, PR URL, acceptance IDs, test evidence, blockers, review/merge SHA and integration verification. Empty registry intentionally: Session 02 generates real tasks after baseline approval. Keep historical IDs stable; don't silently reorder dependencies.
+Proposed → Ready (approved scope, dependencies merged, required gates satisfied, base/owner set) → In Progress → PR Open → Review/Changes Requested → Approved (human/review evidence) → Merged (actual merge SHA) → Verified (integrated checks). Blocked with reason/owner may occur at any stage; Canceled with human decision. A PR or worker report alone is not merged/verified. Planner updates ledger on repo evidence.
 
-## Planning constraints
-Bootstrap platform/application ID/toolchain/GTK/libadwaita/runtime and dependency compatibility; compile core domain/error/public API; prove storage/journal/lock/index/runtime and editor PoC; split parallel workers by ownership after dependencies merge. This is prerequisite guidance, not assigned tasks or a dependency graph. Core safety gates before dependent work; advanced v0.3 not MVP. Planner sets actual task graph and waves, verifies repo after each integration. See [HANDOVER](HANDOVER.md).
+## Registry
+
+Implementation owner proposed Session 03; milestone Core Foundation (v0.1 plus scoped safety-critical v0.2 backend and editor PoC), target main, independent Session 04 review. Planned branches do not imply creation.
+
+| ID | Title | Owner | Direct deps | Gate | Status | Branch |
+|---|---|---|---|---|---|---|
+| CORE-000 | Technical Baseline Resolution | 01/Human; 02 closure | PR #1 | G0 | Verified (documentation only) | `docs/core-000-contract-clarifications` |
+| CORE-001 | Workspace, Toolchain & CI | 03 (proposed) | CORE-000 | G1 | Blocked (planning merge / assignment) | `core/core-001-workspace-bootstrap` |
+| CORE-002 | Domain, Errors & Public API | 03 (proposed) | CORE-001 | G2 | Blocked (dependencies) | `core/core-002-domain-api` |
+| CORE-003 | Storage Primitives & Safety PoC | 03 (proposed) | CORE-002 | G3A | Blocked (dependencies) | `core/core-003-storage-primitives` |
+| CORE-004 | Library Format, Catalog & Recovery Journal | 03 (proposed) | CORE-003 | G3B | Blocked (dependencies) | `core/core-004-storage-journal` |
+| CORE-005 | Markdown Parsing & Derived Text | 03 (proposed) | CORE-002 | G4A | Blocked (dependencies) | `core/core-005-markdown` |
+| CORE-006 | Search Engine & Rebuildable Index | 03 (proposed) | CORE-004, CORE-005 | G4B | Blocked (dependencies) | `core/core-006-search-index` |
+| CORE-007 | Library & Note Lifecycle Services | 03 (proposed) | CORE-004, CORE-005, CORE-006 | G4C | Blocked (dependencies) | `core/core-007-lifecycle-services` |
+| CORE-008 | Destructive Operations & Recovery Services | 03 (proposed) | CORE-007 | G4D | Blocked (dependencies) | `core/core-008-trash-recovery` |
+| CORE-009 | Core Runtime & Command Protocol | 03 (proposed) | CORE-008 | G5A | Blocked (dependencies) | `core/core-009-runtime` |
+| CORE-010 | Pure Editor Engine | 03 (proposed) | CORE-005 | G5B/E1 | Blocked (dependencies) | `core/core-010-editor-engine` |
+| CORE-011 | GTK Application, Bridge & Autosave Coordinator | 03 (proposed) | CORE-009, CORE-010 | G6A | Blocked (dependencies) | `core/core-011-gtk-bridge` |
+| CORE-012 | Native GtkTextView Editor PoC | 03 (proposed) | CORE-011 | G6B/E2 | Blocked (dependencies) | `core/core-012-native-editor-poc` |
+| CORE-013 | Flatpak & Directory Access PoC | 03 (proposed) | CORE-011 | G6C | Blocked (dependencies) | `core/core-013-flatpak-poc` |
+| CORE-014 | Integrated Core Foundation Verification | 03 (proposed) | CORE-012, CORE-013 | G7 | Blocked (dependencies) | `test/core-014-foundation-verification` |
+
+### CORE-000 historical evidence
+Base `ff73cd9d24722dc1ca3034030ee6c62cb4f9edd4`; PR #2 head `a530857ab7b548e91e41447783a524d74808df8c`; merge `54d8bd06ea707fe581812da42f132c675a58c225`. Scope 18 Markdown files (2 new, 16 modified), no code. TD/CF/51 distinct AC-CF, 43 matching FR, 14 NFR and 12 ADR verified. Documentation closure passed; implementation Not run.
+
+### Pending implementation records
+
+| Task | Primary AC-CF IDs (support in plan) | Planned ownership | Base / PR / merge / evidence | Blocker |
+|---|---|---|---|---|
+| CORE-001 | Task-specific and supporting criteria | Workspace/crate manifests, Cargo.lock, rust-toolchain.toml, .gitignore, minimal entrypoints and bootstrap tests, CI, DEVELOPMENT.md and README status. | Unassigned / none / none / Not run | BL-012 Planner/Human merge and assignment |
+| CORE-002 | AC-CF005-01, AC-CF006-01, AC-CF006-07 | core/src/domain/, api/, error.rs, lib.rs and shared clock/ID seams; contract tests. | Unassigned / none / none / Not run | CORE-001 not verified |
+| CORE-003 | AC-CF001-02 | core/src/storage/ primitives; owned tests/fixtures. | Unassigned / none / none / Not run | CORE-002 not verified |
+| CORE-004 | AC-CF002-01, AC-CF002-07, AC-CF004-01, AC-CF004-03, AC-CF004-09, AC-CF006-02 | core/src/storage/ codecs/catalog/journal/recovery; ports/storage.rs; tests. | Unassigned / none / none / Not run | CORE-003 not verified |
+| CORE-005 | Task-specific and supporting criteria | core/src/markdown/ and owned fixtures. | Unassigned / none / none / Not run | CORE-002 not verified |
+| CORE-006 | AC-CF006-03 | core/src/search/, ports/search.rs; tests. | Unassigned / none / none / Not run | CORE-004, CORE-005 not verified |
+| CORE-007 | AC-CF001-04, AC-CF001-05, AC-CF001-07, AC-CF006-04, AC-CF006-06 | core/src/services/ library/note/folder/settings/import/export; tests. | Unassigned / none / none / Not run | CORE-004, CORE-005, CORE-006 not verified |
+| CORE-008 | AC-CF002-02, AC-CF002-03, AC-CF002-04, AC-CF002-05, AC-CF002-06, AC-CF004-02, AC-CF004-06, AC-CF004-07 | core/src/services/ trash/recovery/draft export; exact durable-save seam assigned from 007; tests. | Unassigned / none / none / Not run | CORE-007 not verified |
+| CORE-009 | AC-CF001-01, AC-CF001-03, AC-CF003-01, AC-CF003-02, AC-CF003-03, AC-CF003-04, AC-CF003-05, AC-CF003-06, AC-CF005-02, AC-CF005-03, AC-CF005-05, AC-CF006-05 | core/src/runtime/, scoped module exports and tests. | Unassigned / none / none / Not run | CORE-008 not verified |
+| CORE-010 | AC-CF007-01, AC-CF007-02, AC-CF007-03, AC-CF007-05 | core/src/editor/, explicitly scoped markdown seam; pure fixtures. | Unassigned / none / none / Not run | CORE-005 not verified |
+| CORE-011 | AC-CF001-06, AC-CF003-07, AC-CF004-04, AC-CF004-05, AC-CF004-08, AC-CF005-04 | gtk/src/main.rs, application.rs, window.rs, bridge/, state/, controllers/, views/recovery/ (proposed), i18n.rs, resources/, po/, tests. | Unassigned / none / none / Not run | CORE-009, CORE-010 not verified |
+| CORE-012 | AC-CF007-04, AC-CF007-06 | gtk/src/editor/; explicitly assigned shared window/controller integration; native tests. | Unassigned / none / none / Not run | CORE-011 not verified |
+| CORE-013 | Task-specific and supporting criteria | data/, packaging/flatpak/, gtk/src/integration/, scoped actions and packaging CI; tests. | Unassigned / none / none / Not run | CORE-011 not verified |
+| CORE-014 | AC-CF005-06, AC-CF007-07, AC-CF007-08 | Assigned integration tests/fixtures and evidence docs; report implementation defects for separate fix scope. | Unassigned / none / none / Not run | CORE-012, CORE-013 not verified |
+
+Order: CORE-000 → CORE-001 → CORE-002 → CORE-005 → CORE-010 → CORE-003 → CORE-004 → CORE-006 → CORE-007 → CORE-008 → CORE-009 → CORE-011 → CORE-012 → CORE-013 → CORE-014. CORE-002 Ready only after CORE-001 merged and G1 verified. CORE-014 may be evidence-only without PR if no files change.
+
+## Required fields on assignment and handoff
+Task ID/title/milestone, owner, dependency IDs and actual merge SHAs, exact base, allowed paths, status, branch, PR URL/head, acceptance IDs, commands/environment/results, blockers and owners, independent review evidence, Human merge SHA and integrated verification. See [HANDOVER](HANDOVER.md) for Task Package template. Shared-file coordinator Session 03 within explicit scope; Planner controls ownership and status. No future SHA or PR invented.
