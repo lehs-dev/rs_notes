@@ -96,7 +96,10 @@ pub struct FolderName {
 impl FolderName {
     pub fn new(input: &str) -> Result<Self, ValidationError> {
         // Reject controls before trimming, including controls at either edge.
-        if input.chars().any(|c| c.is_control() || c == '/' || c == '\\') {
+        if input
+            .chars()
+            .any(|c| c.is_control() || c == '/' || c == '\\')
+        {
             return Err(ValidationError::InvalidName);
         }
         let display: String = input.trim().nfc().collect();
@@ -104,7 +107,10 @@ impl FolderName {
             return Err(ValidationError::InvalidName);
         }
         let collision_key = caseless::default_case_fold_str(&display).nfc().collect();
-        Ok(Self { display, collision_key })
+        Ok(Self {
+            display,
+            collision_key,
+        })
     }
 
     pub fn display(&self) -> &str {

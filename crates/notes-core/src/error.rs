@@ -1,29 +1,69 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Stable typed failure vocabulary. No note body, SQL or token values in diagnostics.
 
-use crate::domain::{AttachmentId, FolderId, LibraryId, NoteId, OperationId, RecoveryId, ValidationError};
+use crate::domain::{
+    AttachmentId, FolderId, LibraryId, NoteId, OperationId, RecoveryId, ValidationError,
+};
 use std::{fmt, io, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
-    InvalidInput, InvalidName, InvalidPath, UnsupportedScheme,
-    NotFound, WrongLocation, DuplicateId, NameCollision, ProtectedFolder, FolderCycle,
-    RevisionConflict, StaleEpoch, ConfirmationStale,
-    LibraryLocked, PermissionDenied, DiskFull, IoFailure, UnsupportedFilesystem,
-    InvalidFormat, UnsupportedSchema, CorruptMetadata,
-    OutcomeUncertain, RecoveryRequired, PartialOperation,
-    IndexUnavailable, InvalidSearchQuery,
-    UnsupportedEdit, ProtectedRange, StaleProjection, InvalidSelection,
-    CapabilityUnavailable, Busy, Canceled, WorkerUnavailable, InternalInvariant,
+    InvalidInput,
+    InvalidName,
+    InvalidPath,
+    UnsupportedScheme,
+    NotFound,
+    WrongLocation,
+    DuplicateId,
+    NameCollision,
+    ProtectedFolder,
+    FolderCycle,
+    RevisionConflict,
+    StaleEpoch,
+    ConfirmationStale,
+    LibraryLocked,
+    PermissionDenied,
+    DiskFull,
+    IoFailure,
+    UnsupportedFilesystem,
+    InvalidFormat,
+    UnsupportedSchema,
+    CorruptMetadata,
+    OutcomeUncertain,
+    RecoveryRequired,
+    PartialOperation,
+    IndexUnavailable,
+    InvalidSearchQuery,
+    UnsupportedEdit,
+    ProtectedRange,
+    StaleProjection,
+    InvalidSelection,
+    CapabilityUnavailable,
+    Busy,
+    Canceled,
+    WorkerUnavailable,
+    InternalInvariant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Effect { NoChange, Partial, Unknown }
+pub enum Effect {
+    NoChange,
+    Partial,
+    Unknown,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RecoveryHint {
-    RetryAfterCheck, ReloadOrExportDraft, ReopenLibrary, RebuildIndex,
-    ChooseAnotherLocation, Reconfirm, ReadOnlyExport, ReportIssue, #[default] None,
+    RetryAfterCheck,
+    ReloadOrExportDraft,
+    ReopenLibrary,
+    RebuildIndex,
+    ChooseAnotherLocation,
+    Reconfirm,
+    ReadOnlyExport,
+    ReportIssue,
+    #[default]
+    None,
 }
 
 /// Typed affected identities; paths are user-facing only, never included in Debug.
@@ -63,7 +103,10 @@ impl CoreError {
         Self {
             code: ErrorCode::CapabilityUnavailable,
             effect: Effect::NoChange,
-            context: ErrorContext { capability: Some(capability), ..ErrorContext::default() },
+            context: ErrorContext {
+                capability: Some(capability),
+                ..ErrorContext::default()
+            },
             recovery: RecoveryHint::None,
         }
     }
@@ -82,8 +125,12 @@ impl CoreError {
             },
         };
         Self {
-            code, effect,
-            context: ErrorContext { io_kind: Some(kind), ..ErrorContext::default() },
+            code,
+            effect,
+            context: ErrorContext {
+                io_kind: Some(kind),
+                ..ErrorContext::default()
+            },
             recovery: RecoveryHint::RetryAfterCheck,
         }
     }
@@ -93,10 +140,17 @@ impl From<ValidationError> for CoreError {
     fn from(value: ValidationError) -> Self {
         let code = match value {
             ValidationError::InvalidName => ErrorCode::InvalidName,
-            ValidationError::EntropyUnavailable | ValidationError::CounterExhausted => ErrorCode::InternalInvariant,
+            ValidationError::EntropyUnavailable | ValidationError::CounterExhausted => {
+                ErrorCode::InternalInvariant
+            }
             _ => ErrorCode::InvalidInput,
         };
-        Self { code, effect: Effect::NoChange, context: ErrorContext::default(), recovery: RecoveryHint::None }
+        Self {
+            code,
+            effect: Effect::NoChange,
+            context: ErrorContext::default(),
+            recovery: RecoveryHint::None,
+        }
     }
 }
 
@@ -110,7 +164,11 @@ impl std::error::Error for CoreError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WarningCode {
-    IndexDegraded, RestoreFallback, RecoverableIssue, RecoverySnapshotFailed, ExternalChangeLimitation,
+    IndexDegraded,
+    RestoreFallback,
+    RecoverableIssue,
+    RecoverySnapshotFailed,
+    ExternalChangeLimitation,
 }
 
 #[derive(Clone, Debug)]

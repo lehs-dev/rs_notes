@@ -58,39 +58,83 @@ fn app_scope_and_reply_pairing() {
     let cases = [
         (Command::GetSettings, ReplyKind::Settings),
         (Command::GetCapabilities, ReplyKind::Capabilities),
-        (Command::InspectExportDestination { path: "/tmp/export.md".into() }, ReplyKind::ExportDestination),
-        (Command::PatchSettings(SettingsPatch::default()), ReplyKind::Settings),
-        (Command::OpenLibrary { path: "/tmp/library".into(), mode: OpenMode::Existing }, ReplyKind::LibraryOpened),
+        (
+            Command::InspectExportDestination {
+                path: "/tmp/export.md".into(),
+            },
+            ReplyKind::ExportDestination,
+        ),
+        (
+            Command::PatchSettings(SettingsPatch::default()),
+            ReplyKind::Settings,
+        ),
+        (
+            Command::OpenLibrary {
+                path: "/tmp/library".into(),
+                mode: OpenMode::Existing,
+            },
+            ReplyKind::LibraryOpened,
+        ),
         (Command::ListRecoveryDrafts, ReplyKind::RecoverySummaries),
         (Command::Shutdown, ReplyKind::Stopped),
     ];
     for (command, reply) in cases {
         assert!(command.is_app_scoped());
         assert_eq!(command.expected_reply(), reply);
-        let mut request = Request { id: RequestId::new(1), scope: RequestScope::App, command };
+        let mut request = Request {
+            id: RequestId::new(1),
+            scope: RequestScope::App,
+            command,
+        };
         assert!(request.validate_scope().is_ok());
         request.scope = RequestScope::Library(LibraryEpoch::new(1));
         assert_eq!(request.validate_scope(), Err(SubmitError::InvalidRequest));
     }
     assert_eq!(Reply::Stopped.kind(), ReplyKind::Stopped);
-    assert_eq!(Reply::Settings(AppSettings::default()).kind(), ReplyKind::Settings);
+    assert_eq!(
+        Reply::Settings(AppSettings::default()).kind(),
+        ReplyKind::Settings
+    );
 }
 
 #[test]
 fn library_scope_is_not_app_scope() {
     let cases = [
         (Command::GetCatalog, ReplyKind::Catalog),
-        (Command::ListNotes { scope: ListScope::AllActive, sort: SortSpec { field: SortField::Title, direction: SortDirection::Asc } }, ReplyKind::Notes),
+        (
+            Command::ListNotes {
+                scope: ListScope::AllActive,
+                sort: SortSpec {
+                    field: SortField::Title,
+                    direction: SortDirection::Asc,
+                },
+            },
+            ReplyKind::Notes,
+        ),
         (Command::ListTrash, ReplyKind::Trash),
         (Command::CleanupExpired, ReplyKind::Operation),
-        (Command::Search(SearchQuery { text: "notes".into(), scope: ListScope::AllActive, generation: QueryGeneration::new(0) }), ReplyKind::SearchResults),
+        (
+            Command::Search(SearchQuery {
+                text: "notes".into(),
+                scope: ListScope::AllActive,
+                generation: QueryGeneration::new(0),
+            }),
+            ReplyKind::SearchResults,
+        ),
         (Command::RebuildIndex, ReplyKind::IndexRebuilt),
-        (Command::PlanDestructive(DestructiveIntent::EmptyTrash), ReplyKind::DestructivePlan),
+        (
+            Command::PlanDestructive(DestructiveIntent::EmptyTrash),
+            ReplyKind::DestructivePlan,
+        ),
     ];
     for (command, reply) in cases {
         assert!(!command.is_app_scoped());
         assert_eq!(command.expected_reply(), reply);
-        let mut request = Request { id: RequestId::new(1), scope: RequestScope::App, command };
+        let mut request = Request {
+            id: RequestId::new(1),
+            scope: RequestScope::App,
+            command,
+        };
         assert_eq!(request.validate_scope(), Err(SubmitError::InvalidRequest));
         request.scope = RequestScope::Library(LibraryEpoch::new(1));
         assert!(request.validate_scope().is_ok());

@@ -3,16 +3,31 @@ use super::*;
 use std::{collections::BTreeSet, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NoteLocation { Active(FolderId), Trash }
+pub enum NoteLocation {
+    Active(FolderId),
+    Trash,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoteLocationKind { Active, Trash }
+pub enum NoteLocationKind {
+    Active,
+    Trash,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LibraryAccess { Ready, ReadOnly, RecoveryRequired }
+pub enum LibraryAccess {
+    Ready,
+    ReadOnly,
+    RecoveryRequired,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IndexStatus { Ready, Stale, Rebuilding { processed: u64, total: Option<u64> }, Unavailable }
+pub enum IndexStatus {
+    Ready,
+    Stale,
+    Rebuilding { processed: u64, total: Option<u64> },
+    Unavailable,
+}
 
 #[derive(Clone, Debug)]
 pub struct LibraryIssue {
@@ -49,7 +64,9 @@ impl NoteSnapshot {
     /// Validates pure snapshot invariants, not physical disk identity.
     pub fn validate(&self) -> Result<(), CoreError> {
         validate_body(&self.body)?;
-        for tag in &self.tags { validate_metadata_text(tag)?; }
+        for tag in &self.tags {
+            validate_metadata_text(tag)?;
+        }
         let expected_folder = match self.location {
             NoteLocation::Active(folder) => Some(folder),
             NoteLocation::Trash => None,
@@ -62,7 +79,10 @@ impl NoteSnapshot {
 }
 
 #[derive(Clone)]
-pub struct VersionedNote { pub note: NoteSnapshot, pub version: NoteVersion }
+pub struct VersionedNote {
+    pub note: NoteSnapshot,
+    pub version: NoteVersion,
+}
 
 #[derive(Clone)]
 pub struct NoteSummary {
@@ -107,22 +127,42 @@ pub struct CatalogSnapshot {
 }
 
 #[derive(Clone)]
-pub struct NoteList { pub generation: CatalogGeneration, pub rows: Vec<NoteSummary> }
+pub struct NoteList {
+    pub generation: CatalogGeneration,
+    pub rows: Vec<NoteSummary>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ListScope { AllActive, Folder(FolderId) }
+pub enum ListScope {
+    AllActive,
+    Folder(FolderId),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SortField { CreatedAt, UpdatedAt, Title }
+pub enum SortField {
+    CreatedAt,
+    UpdatedAt,
+    Title,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SortDirection { Asc, Desc }
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SortSpec { pub field: SortField, pub direction: SortDirection }
+pub struct SortSpec {
+    pub field: SortField,
+    pub direction: SortDirection,
+}
 
 #[derive(Clone)]
-pub struct SearchQuery { pub text: String, pub scope: ListScope, pub generation: QueryGeneration }
+pub struct SearchQuery {
+    pub text: String,
+    pub scope: ListScope,
+    pub generation: QueryGeneration,
+}
 
 #[derive(Clone)]
 pub struct SearchHit {
@@ -144,10 +184,20 @@ pub struct SearchResults {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Theme { #[default] System, Light, Dark }
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Locale { #[default] System, English, Vietnamese }
+pub enum Locale {
+    #[default]
+    System,
+    English,
+    Vietnamese,
+}
 
 #[derive(Clone, Default)]
 pub struct AppSettings {
@@ -186,7 +236,11 @@ pub struct RecoveryKey {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecoveryOriginStatus { Matching, Unavailable, Unresolved }
+pub enum RecoveryOriginStatus {
+    Matching,
+    Unavailable,
+    Unresolved,
+}
 
 #[derive(Clone)]
 pub struct RecoverySummary {
@@ -208,16 +262,25 @@ pub struct RecoveryDraft {
 }
 
 #[derive(Clone)]
-pub struct ExportDestination { pub exists: bool, pub overwrite_token: Option<DestinationToken> }
+pub struct ExportDestination {
+    pub exists: bool,
+    pub overwrite_token: Option<DestinationToken>,
+}
 
 #[derive(Clone)]
-pub enum ExportPolicy { NoReplace, ConfirmedOverwrite(DestinationToken) }
+pub enum ExportPolicy {
+    NoReplace,
+    ConfirmedOverwrite(DestinationToken),
+}
 
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)] // Preserve the approved owned DTO variants.
 pub enum ExportDraftSource {
     Live(DraftSnapshot),
-    Recovery { key: RecoveryKey, expected: RecoveryVersion },
+    Recovery {
+        key: RecoveryKey,
+        expected: RecoveryVersion,
+    },
 }
 
 /// A capability declaration is not evidence of an implemented handler.
@@ -226,9 +289,13 @@ pub enum ExportDraftSource {
 pub struct CapabilitySet(BTreeSet<Capability>);
 
 impl CapabilitySet {
-    pub fn contains(&self, capability: Capability) -> bool { self.0.contains(&capability) }
+    pub fn contains(&self, capability: Capability) -> bool {
+        self.0.contains(&capability)
+    }
 
-    pub fn iter(&self) -> impl Iterator<Item = Capability> + '_ { self.0.iter().copied() }
+    pub fn iter(&self) -> impl Iterator<Item = Capability> + '_ {
+        self.0.iter().copied()
+    }
 
     #[allow(dead_code)] // Runtime composition is CORE-009.
     pub(crate) fn from_implemented(capabilities: impl IntoIterator<Item = Capability>) -> Self {
@@ -237,10 +304,18 @@ impl CapabilitySet {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RuntimeState { Running, Draining, Stopped, Failed }
+pub enum RuntimeState {
+    Running,
+    Draining,
+    Stopped,
+    Failed,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpenMode { Existing, CreateEmpty }
+pub enum OpenMode {
+    Existing,
+    CreateEmpty,
+}
 
 #[derive(Clone)]
 pub struct SaveBodyRequest {
@@ -272,13 +347,24 @@ pub struct MutationReceipt<T> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OperationState { Complete, Partial, RecoveryRequired }
+pub enum OperationState {
+    Complete,
+    Partial,
+    RecoveryRequired,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AffectedItem { Note(NoteId), Folder(FolderId), Attachment(AttachmentId) }
+pub enum AffectedItem {
+    Note(NoteId),
+    Folder(FolderId),
+    Attachment(AttachmentId),
+}
 
 #[derive(Clone, Debug)]
-pub struct ItemFailure { pub item: AffectedItem, pub error: CoreError }
+pub struct ItemFailure {
+    pub item: AffectedItem,
+    pub error: CoreError,
+}
 
 #[derive(Clone, Debug)]
 pub struct OperationReport {
@@ -291,16 +377,31 @@ pub struct OperationReport {
 
 #[derive(Clone)]
 pub enum DestructiveIntent {
-    TrashNote { id: NoteId, expected: NoteVersion },
-    DeleteFolder { id: FolderId, expected: FolderVersion },
-    PurgeNote { id: NoteId, expected: NoteVersion },
+    TrashNote {
+        id: NoteId,
+        expected: NoteVersion,
+    },
+    DeleteFolder {
+        id: FolderId,
+        expected: FolderVersion,
+    },
+    PurgeNote {
+        id: NoteId,
+        expected: NoteVersion,
+    },
     EmptyTrash,
 }
 
 #[derive(Clone)]
 pub enum AffectedVersion {
-    Note { id: NoteId, version: NoteVersion },
-    Folder { id: FolderId, version: FolderVersion },
+    Note {
+        id: NoteId,
+        version: NoteVersion,
+    },
+    Folder {
+        id: FolderId,
+        version: FolderVersion,
+    },
 }
 
 #[derive(Clone)]
@@ -323,7 +424,9 @@ pub struct RestoreReceipt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExportDurability { Durable }
+pub enum ExportDurability {
+    Durable,
+}
 
 #[derive(Clone)]
 pub struct ExportReceipt {
@@ -333,19 +436,36 @@ pub struct ExportReceipt {
 }
 
 #[derive(Clone)]
-pub struct ImportItem { pub source: PathBuf, pub outcome: Result<NoteId, CoreError> }
+pub struct ImportItem {
+    pub source: PathBuf,
+    pub outcome: Result<NoteId, CoreError>,
+}
 
 #[derive(Clone)]
-pub struct ImportReport { pub state: OperationState, pub items: Vec<ImportItem> }
+pub struct ImportReport {
+    pub state: OperationState,
+    pub items: Vec<ImportItem>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SubmitError { QueueFull, ShuttingDown, Closed, DuplicateRequestId, InvalidRequest }
+pub enum SubmitError {
+    QueueFull,
+    ShuttingDown,
+    Closed,
+    DuplicateRequestId,
+    InvalidRequest,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReceiveError { Closed, WorkerFailed }
+pub enum ReceiveError {
+    Closed,
+    WorkerFailed,
+}
 
 #[derive(Clone, Debug)]
-pub struct StartupError { pub error: CoreError }
+pub struct StartupError {
+    pub error: CoreError,
+}
 
 /// Runtime queue configuration only. No XDG I/O occurs in CORE-002.
 #[derive(Clone)]
@@ -355,6 +475,8 @@ pub struct CoreConfig {
 
 impl Default for CoreConfig {
     fn default() -> Self {
-        Self { queue_capacity: std::num::NonZeroUsize::new(64).unwrap_or(std::num::NonZeroUsize::MIN) }
+        Self {
+            queue_capacity: std::num::NonZeroUsize::new(64).unwrap_or(std::num::NonZeroUsize::MIN),
+        }
     }
 }

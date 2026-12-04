@@ -3,18 +3,30 @@
 use crate::domain::{DraftGeneration, ProjectionGeneration};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum EditorMode { #[default] Rich, Source }
+pub enum EditorMode {
+    #[default]
+    Rich,
+    Source,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoordinateSpace { Source, Projected }
+pub enum CoordinateSpace {
+    Source,
+    Projected,
+}
 
 /// Half-open byte range. Validate against the correct UTF-8 snapshot before use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ByteRange { pub start: usize, pub end: usize }
+pub struct ByteRange {
+    pub start: usize,
+    pub end: usize,
+}
 
 impl ByteRange {
     pub fn is_valid_for(self, text: &str) -> bool {
-        self.start <= self.end && text.is_char_boundary(self.start) && text.is_char_boundary(self.end)
+        self.start <= self.end
+            && text.is_char_boundary(self.start)
+            && text.is_char_boundary(self.end)
     }
 }
 
@@ -31,21 +43,39 @@ pub struct Selection {
 pub struct NodeId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark { Bold, Italic, Strike, Code }
+pub enum Mark {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlockStyle { Paragraph, H1, H2, H3, Quote, OrderedList, UnorderedList, Checklist }
+pub enum BlockStyle {
+    Paragraph,
+    H1,
+    H2,
+    H3,
+    Quote,
+    OrderedList,
+    UnorderedList,
+    Checklist,
+}
 
 #[derive(Clone)]
 pub enum EditOperation {
     ReplaceSource { range: ByteRange, text: String },
     InsertText { text: String },
     PasteMarkdown { text: String },
-    DeleteSelection, SplitBlock, MergeBackward,
+    DeleteSelection,
+    SplitBlock,
+    MergeBackward,
     SetInlineMark { mark: Mark, enabled: bool },
     SetBlockStyle { style: BlockStyle },
     ToggleTask { node_id: NodeId },
-    Indent, Outdent, InsertRule,
+    Indent,
+    Outdent,
+    InsertRule,
     SetLink { label: String, target: String },
     RemoveLink,
 }
@@ -59,7 +89,10 @@ pub struct EditRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextMatch { pub range: ByteRange, pub coordinate_space: CoordinateSpace }
+pub struct TextMatch {
+    pub range: ByteRange,
+    pub coordinate_space: CoordinateSpace,
+}
 
 #[derive(Clone)]
 pub struct ClipboardPayload {
@@ -76,14 +109,29 @@ pub struct EditorError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EditorNotice { SourceOnly, UnsupportedContent }
+pub enum EditorNotice {
+    SourceOnly,
+    UnsupportedContent,
+}
 
 #[derive(Clone)]
 pub enum NodeKind {
-    Paragraph, Heading(u8), List { ordered: bool, start: Option<u64> },
-    ListItem { task: Option<bool> }, Quote, Rule, CodeBlock,
-    Text, Emphasis, Strong, Strike, Code,
-    Link { target: String }, Image { target: String }, Break, Opaque,
+    Paragraph,
+    Heading(u8),
+    List { ordered: bool, start: Option<u64> },
+    ListItem { task: Option<bool> },
+    Quote,
+    Rule,
+    CodeBlock,
+    Text,
+    Emphasis,
+    Strong,
+    Strike,
+    Code,
+    Link { target: String },
+    Image { target: String },
+    Break,
+    Opaque,
 }
 
 #[derive(Clone)]
@@ -95,10 +143,17 @@ pub struct DocumentNode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SourceRepresentation { Source(ByteRange), Generated, Hidden }
+pub enum SourceRepresentation {
+    Source(ByteRange),
+    Generated,
+    Hidden,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SourceMapEntry { pub visible: ByteRange, pub representation: SourceRepresentation }
+pub struct SourceMapEntry {
+    pub visible: ByteRange,
+    pub representation: SourceRepresentation,
+}
 
 #[derive(Clone)]
 pub struct DocumentProjection {
@@ -123,7 +178,14 @@ pub struct EditorSnapshot {
 }
 
 #[derive(Clone)]
-pub struct EditReceipt { pub snapshot: EditorSnapshot, pub changed: bool, pub notice: Option<EditorNotice> }
+pub struct EditReceipt {
+    pub snapshot: EditorSnapshot,
+    pub changed: bool,
+    pub notice: Option<EditorNotice>,
+}
 
 #[derive(Clone)]
-pub struct ModeReceipt { pub snapshot: EditorSnapshot, pub notice: Option<EditorNotice> }
+pub struct ModeReceipt {
+    pub snapshot: EditorSnapshot,
+    pub notice: Option<EditorNotice>,
+}

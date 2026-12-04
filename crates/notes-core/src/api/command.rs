@@ -3,10 +3,17 @@ use super::*;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RequestScope { App, Library(LibraryEpoch) }
+pub enum RequestScope {
+    App,
+    Library(LibraryEpoch),
+}
 
 #[derive(Clone)]
-pub struct Request { pub id: RequestId, pub scope: RequestScope, pub command: Command }
+pub struct Request {
+    pub id: RequestId,
+    pub scope: RequestScope,
+    pub command: Command,
+}
 
 impl Request {
     /// Validates scope kind only. Runtime must additionally verify current library epoch.
@@ -24,33 +31,95 @@ impl Request {
 pub enum Command {
     GetSettings,
     GetCapabilities,
-    InspectExportDestination { path: PathBuf },
+    InspectExportDestination {
+        path: PathBuf,
+    },
     PatchSettings(SettingsPatch),
-    OpenLibrary { path: PathBuf, mode: OpenMode },
+    OpenLibrary {
+        path: PathBuf,
+        mode: OpenMode,
+    },
     GetCatalog,
-    ListNotes { scope: ListScope, sort: SortSpec },
-    GetNote { id: NoteId, location: NoteLocationKind },
-    CreateNote { folder: FolderId, initial_body: String },
+    ListNotes {
+        scope: ListScope,
+        sort: SortSpec,
+    },
+    GetNote {
+        id: NoteId,
+        location: NoteLocationKind,
+    },
+    CreateNote {
+        folder: FolderId,
+        initial_body: String,
+    },
     SaveBody(SaveBodyRequest),
-    SetPinned { id: NoteId, expected: NoteVersion, pinned: bool },
-    MoveNote { id: NoteId, expected: NoteVersion, destination: FolderId },
-    CreateFolder { parent: Option<FolderId>, name: String },
-    RenameFolder { id: FolderId, expected: FolderVersion, name: String },
-    MoveFolder { id: FolderId, expected: FolderVersion, parent: Option<FolderId> },
+    SetPinned {
+        id: NoteId,
+        expected: NoteVersion,
+        pinned: bool,
+    },
+    MoveNote {
+        id: NoteId,
+        expected: NoteVersion,
+        destination: FolderId,
+    },
+    CreateFolder {
+        parent: Option<FolderId>,
+        name: String,
+    },
+    RenameFolder {
+        id: FolderId,
+        expected: FolderVersion,
+        name: String,
+    },
+    MoveFolder {
+        id: FolderId,
+        expected: FolderVersion,
+        parent: Option<FolderId>,
+    },
     PlanDestructive(DestructiveIntent),
-    ExecuteDestructive { token: ConfirmationToken },
+    ExecuteDestructive {
+        token: ConfirmationToken,
+    },
     ListTrash,
-    RestoreNote { id: NoteId, expected: NoteVersion },
+    RestoreNote {
+        id: NoteId,
+        expected: NoteVersion,
+    },
     CleanupExpired,
     Search(SearchQuery),
     RebuildIndex,
-    ImportMarkdown { sources: Vec<PathBuf>, folder: FolderId, preserve_tags: bool },
-    ExportMarkdown { id: NoteId, expected: NoteVersion, destination: PathBuf, include_metadata: bool, overwrite: ExportPolicy },
-    ExportDraft { source: ExportDraftSource, destination: PathBuf, overwrite: ExportPolicy },
-    SaveRecoveryDraft { draft: DraftSnapshot, recovery_id: Option<RecoveryId> },
+    ImportMarkdown {
+        sources: Vec<PathBuf>,
+        folder: FolderId,
+        preserve_tags: bool,
+    },
+    ExportMarkdown {
+        id: NoteId,
+        expected: NoteVersion,
+        destination: PathBuf,
+        include_metadata: bool,
+        overwrite: ExportPolicy,
+    },
+    ExportDraft {
+        source: ExportDraftSource,
+        destination: PathBuf,
+        overwrite: ExportPolicy,
+    },
+    SaveRecoveryDraft {
+        draft: DraftSnapshot,
+        recovery_id: Option<RecoveryId>,
+    },
     ListRecoveryDrafts,
-    GetRecoveryDraft { key: RecoveryKey, expected: RecoveryVersion },
-    DiscardRecoveryDraft { key: RecoveryKey, expected: RecoveryVersion, expected_generation: DraftGeneration },
+    GetRecoveryDraft {
+        key: RecoveryKey,
+        expected: RecoveryVersion,
+    },
+    DiscardRecoveryDraft {
+        key: RecoveryKey,
+        expected: RecoveryVersion,
+        expected_generation: DraftGeneration,
+    },
     Shutdown,
 }
 
@@ -118,7 +187,19 @@ impl Command {
     }
 
     pub fn is_app_scoped(&self) -> bool {
-        matches!(self.capability(), Capability::GetSettings | Capability::PatchSettings | Capability::OpenLibrary | Capability::GetCapabilities | Capability::InspectExportDestination | Capability::ExportDraft | Capability::ListRecoveryDrafts | Capability::GetRecoveryDraft | Capability::DiscardRecoveryDraft | Capability::Shutdown)
+        matches!(
+            self.capability(),
+            Capability::GetSettings
+                | Capability::PatchSettings
+                | Capability::OpenLibrary
+                | Capability::GetCapabilities
+                | Capability::InspectExportDestination
+                | Capability::ExportDraft
+                | Capability::ListRecoveryDrafts
+                | Capability::GetRecoveryDraft
+                | Capability::DiscardRecoveryDraft
+                | Capability::Shutdown
+        )
     }
 
     pub fn expected_reply(&self) -> ReplyKind {
@@ -172,14 +253,28 @@ pub enum Reply {
     FolderChanged(MutationReceipt<FolderInfo>),
     DestructivePlan(ConfirmationPlan),
     Operation(MutationReceipt<OperationReport>),
-    Trash { generation: CatalogGeneration, entries: Vec<TrashInfo> },
+    Trash {
+        generation: CatalogGeneration,
+        entries: Vec<TrashInfo>,
+    },
     Restored(MutationReceipt<RestoreReceipt>),
     SearchResults(SearchResults),
-    IndexRebuilt { generation: CatalogGeneration, status: IndexStatus, issues: Vec<LibraryIssue> },
+    IndexRebuilt {
+        generation: CatalogGeneration,
+        status: IndexStatus,
+        issues: Vec<LibraryIssue>,
+    },
     Imported(MutationReceipt<ImportReport>),
     Exported(ExportReceipt),
-    RecoverySaved { key: RecoveryKey, version: RecoveryVersion, generation: DraftGeneration },
-    RecoverySummaries { entries: Vec<RecoverySummary>, issues: Vec<LibraryIssue> },
+    RecoverySaved {
+        key: RecoveryKey,
+        version: RecoveryVersion,
+        generation: DraftGeneration,
+    },
+    RecoverySummaries {
+        entries: Vec<RecoverySummary>,
+        issues: Vec<LibraryIssue>,
+    },
     RecoveryDraft(RecoveryDraft),
     RecoveryDiscarded,
     Stopped,
@@ -217,21 +312,42 @@ impl Reply {
 
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
-pub enum CoreMessage { Completed(Completion), Event(CoreEvent) }
+pub enum CoreMessage {
+    Completed(Completion),
+    Event(CoreEvent),
+}
 
 #[derive(Clone)]
-pub struct Completion { pub id: RequestId, pub request_scope: RequestScope, pub outcome: Result<Reply, CoreError> }
+pub struct Completion {
+    pub id: RequestId,
+    pub request_scope: RequestScope,
+    pub outcome: Result<Reply, CoreError>,
+}
 
 #[derive(Clone)]
-pub struct CoreEvent { pub epoch: Option<LibraryEpoch>, pub sequence: u64, pub kind: EventKind }
+pub struct CoreEvent {
+    pub epoch: Option<LibraryEpoch>,
+    pub sequence: u64,
+    pub kind: EventKind,
+}
 
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum EventKind {
     LibraryChanged(LibraryInfo),
-    CatalogChanged { generation: CatalogGeneration, affected: Vec<AffectedItem> },
+    CatalogChanged {
+        generation: CatalogGeneration,
+        affected: Vec<AffectedItem>,
+    },
     IndexChanged(IndexStatus),
-    OperationProgress { operation_id: OperationId, completed: u64, total: Option<u64> },
-    RecoveryRequired { operation_id: OperationId, affected: Vec<AffectedItem> },
+    OperationProgress {
+        operation_id: OperationId,
+        completed: u64,
+        total: Option<u64>,
+    },
+    RecoveryRequired {
+        operation_id: OperationId,
+        affected: Vec<AffectedItem>,
+    },
     WorkerFailed(ErrorCode),
 }

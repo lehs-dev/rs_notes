@@ -64,8 +64,15 @@ macro_rules! id_type {
 }
 
 id_type!(
-    LibraryId, NoteId, FolderId, AttachmentId, SectionId, SmartFolderId,
-    OperationId, EditorSessionId, RecoveryId,
+    LibraryId,
+    NoteId,
+    FolderId,
+    AttachmentId,
+    SectionId,
+    SmartFolderId,
+    OperationId,
+    EditorSessionId,
+    RecoveryId,
 );
 
 macro_rules! counter_type {
@@ -92,8 +99,12 @@ macro_rules! counter_type {
 }
 
 counter_type!(
-    LibraryEpoch, RequestId, CatalogGeneration, DraftGeneration,
-    QueryGeneration, ProjectionGeneration,
+    LibraryEpoch,
+    RequestId,
+    CatalogGeneration,
+    DraftGeneration,
+    QueryGeneration,
+    ProjectionGeneration,
 );
 
 #[cfg(test)]

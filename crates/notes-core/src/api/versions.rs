@@ -28,9 +28,15 @@ impl NoteVersion {
     // Owned by CORE-002; first real caller will be storage in CORE-004.
     #[allow(dead_code)]
     pub(crate) const fn from_verified_parts(
-        revision: Revision, location: NoteLocation, path_identity: [u8; 32],
+        revision: Revision,
+        location: NoteLocation,
+        path_identity: [u8; 32],
     ) -> Self {
-        Self { revision, location, path_identity }
+        Self {
+            revision,
+            location,
+            path_identity,
+        }
     }
 }
 

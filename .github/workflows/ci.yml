@@ -29,22 +29,6 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
           rustc --version
           cargo --version
-      - name: Prepare candidate lockfile and formatted sources (draft only)
-        run: |
-          # Temporary evidence extraction; never accept an uncommitted lockfile or formatting change.
-          cargo +1.100.1 metadata --format-version 1 > "$RUNNER_TEMP/core002-metadata.json"
-          cargo fmt --all
-          python3 - <<'PY'
-          import pathlib
-          import subprocess
-          paths = [pathlib.Path("Cargo.lock")]
-          paths += sorted(pathlib.Path("crates/notes-core").rglob("*.rs"))
-          for path in paths:
-              print("CORE002_FILE_BEGIN", path)
-              print(path.read_text(), end="")
-              print("CORE002_FILE_END", path)
-          PY
-          git diff --exit-code -- Cargo.lock crates/notes-core
       - run: cargo fmt --all -- --check
 
   headless-core:
