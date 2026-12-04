@@ -302,16 +302,18 @@ jobs:
               assert manifest["rust-version"] == "1.71", manifest
               print("PD-009 published manifest:", json.dumps(manifest, sort_keys=True))
               # Compare actual published bytes to the reviewed release's Git blobs.
+              # Upstream webpki-roots/LICENSE is a symlink to ../LICENSE-CCADB.
+              # Cargo packages the target file, whose reviewed blob is pinned below.
               # The release LICENSE was reviewed against official CDLA 2.0;
               # its README identifies CCADB data and usage terms.
               for filename, reviewed_blob in [
-                  ("LICENSE", "507392e11acc0c90be7c253d42e4cf92d2a929b7"),
+                  ("LICENSE", "8e84169cf7b2fa0fa8b098acb63a758fa2dc460a"),
                   ("README.md", "0f6b7d72a1daf5f89f5fc9a6833bc3055f8dbdd3"),
               ]:
                   data = read_member(filename)
                   git_blob = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
-                  assert git_blob == reviewed_blob, (filename, git_blob)
                   print(f"PD-009 published {filename} SHA256:", hashlib.sha256(data).hexdigest())
+                  assert git_blob == reviewed_blob, (filename, git_blob)
                   print(f"PD-009 published {filename} matches reviewed upstream Git blob:", git_blob)
               if prefix + ".cargo_vcs_info.json" in crate.getnames():
                   vcs = json.loads(read_member(".cargo_vcs_info.json"))
