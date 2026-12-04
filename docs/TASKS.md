@@ -20,10 +20,10 @@ Implementation owner proposed Session 03; milestone Core Foundation (v0.1 plus s
 |---|---|---|---|---|---|---|
 | CORE-000 | Technical Baseline Resolution | 01/Human; 02 closure | PR #1 | G0 | Verified (documentation only) | `docs/core-000-contract-clarifications` |
 | CORE-001 | Workspace, Toolchain & CI | 03 | CORE-000 | G1 | Verified (Human G1 closure; see evidence) | `core/core-001-workspace-bootstrap` |
-| CORE-002 | Domain, Errors & Public API | 03 | CORE-001 | G2 | PR Open | `core/core-002-domain-api` |
+| CORE-002 | Domain, Errors & Public API | 03 | CORE-001 | G2 | Verified | `core/core-002-domain-api` |
 | CORE-003 | Storage Primitives & Safety PoC | 03 (proposed) | CORE-002 | G3A | Blocked (dependencies) | `core/core-003-storage-primitives` |
 | CORE-004 | Library Format, Catalog & Recovery Journal | 03 (proposed) | CORE-003 | G3B | Blocked (dependencies) | `core/core-004-storage-journal` |
-| CORE-005 | Markdown Parsing & Derived Text | 03 (proposed) | CORE-002 | G4A | Blocked (dependencies) | `core/core-005-markdown` |
+| CORE-005 | Markdown Parsing & Derived Text | 03 | CORE-002 | G4A | In Progress | `core/core-005-markdown` |
 | CORE-006 | Search Engine & Rebuildable Index | 03 (proposed) | CORE-004, CORE-005 | G4B | Blocked (dependencies) | `core/core-006-search-index` |
 | CORE-007 | Library & Note Lifecycle Services | 03 (proposed) | CORE-004, CORE-005, CORE-006 | G4C | Blocked (dependencies) | `core/core-007-lifecycle-services` |
 | CORE-008 | Destructive Operations & Recovery Services | 03 (proposed) | CORE-007 | G4D | Blocked (dependencies) | `core/core-008-trash-recovery` |
@@ -42,10 +42,10 @@ Base `ff73cd9d24722dc1ca3034030ee6c62cb4f9edd4`; PR #2 head `a530857ab7b548e91e4
 | Task | Primary AC-CF IDs (support in plan) | Planned ownership | Base / PR / merge / evidence | Blocker |
 |---|---|---|---|---|
 | CORE-001 | Task-specific and supporting criteria | Workspace/crate manifests, Cargo.lock, rust-toolchain.toml, .gitignore, minimal entrypoints and bootstrap tests, CI, DEVELOPMENT.md and README status. | Base `3581ef565d14af3ee40c87885ddc92f3866934d7`; [PR #4](https://github.com/lehs-dev/rs_notes/pull/4), head `a263cc93aa8032bf3e48fceb54c06594c2a0de11`; merge `80e740fc712ae9d882e776f6dd183cb10ea58d26`; [integrated CI 6/6](https://github.com/lehs-dev/rs_notes/actions/runs/47438591113); historical local [evidence](https://github.com/lehs-dev/rs_notes/pull/4#issuecomment-7425086510), original head `ae0f96052101d6f228fa46518421429bc12f0f8b`; application input equivalence verified. | Human confirmed G1 closed; historical SDK command printed Cargo status but did not propagate outer shell status. |
-| CORE-002 | AC-CF005-01, AC-CF006-01, AC-CF006-07 | core/src/domain/, api/, error.rs, lib.rs and shared clock/ID seams; contract tests. | Base `80e740fc712ae9d882e776f6dd183cb10ea58d26`; [PR #5](https://github.com/lehs-dev/rs_notes/pull/5) opened; head and verification evidence recorded in PR discussion; CI and independent review pending. | None at intake |
+| CORE-002 | AC-CF005-01, AC-CF006-01, AC-CF006-07 | core/src/domain/, api/, error.rs, lib.rs and shared clock/ID seams; contract tests. | Base `80e740fc712ae9d882e776f6dd183cb10ea58d26`; [PR #5](https://github.com/lehs-dev/rs_notes/pull/5) head `9b4fe96468aec6e0054c63c2c92dfb0e7379f2e4`; merge `1532cb31e41860f7967b7b384adbde85fca278f2`; [PR CI](https://github.com/lehs-dev/rs_notes/actions/runs/47442251315) and [integrated CI](https://github.com/lehs-dev/rs_notes/actions/runs/47443338643) 6/6; [G2 evidence](https://github.com/lehs-dev/rs_notes/pull/5#issuecomment-7426683098). | Human review disposition and delegated merge; no separate formal reviewer approval claimed. |
 | CORE-003 | AC-CF001-02 | core/src/storage/ primitives; owned tests/fixtures. | Unassigned / none / none / Not run | CORE-002 not verified |
 | CORE-004 | AC-CF002-01, AC-CF002-07, AC-CF004-01, AC-CF004-03, AC-CF004-09, AC-CF006-02 | core/src/storage/ codecs/catalog/journal/recovery; ports/storage.rs; tests. | Unassigned / none / none / Not run | CORE-003 not verified |
-| CORE-005 | Task-specific and supporting criteria | core/src/markdown/ and owned fixtures. | Unassigned / none / none / Not run | CORE-002 not verified |
+| CORE-005 | Task-specific and supporting criteria | core/src/markdown/ and owned fixtures. | Base `1532cb31e41860f7967b7b384adbde85fca278f2`; implementation in progress. | None at intake |
 | CORE-006 | AC-CF006-03 | core/src/search/, ports/search.rs; tests. | Unassigned / none / none / Not run | CORE-004, CORE-005 not verified |
 | CORE-007 | AC-CF001-04, AC-CF001-05, AC-CF001-07, AC-CF006-04, AC-CF006-06 | core/src/services/ library/note/folder/settings/import/export; tests. | Unassigned / none / none / Not run | CORE-004, CORE-005, CORE-006 not verified |
 | CORE-008 | AC-CF002-02, AC-CF002-03, AC-CF002-04, AC-CF002-05, AC-CF002-06, AC-CF004-02, AC-CF004-06, AC-CF004-07 | core/src/services/ trash/recovery/draft export; exact durable-save seam assigned from 007; tests. | Unassigned / none / none / Not run | CORE-007 not verified |
