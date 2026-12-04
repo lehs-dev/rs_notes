@@ -667,3 +667,15 @@ fn projection_generation_rejects_stale_selection_after_mode_roundtrip() {
     assert_eq!(session.snapshot().body, "hello");
     assert!(!session.snapshot().can_undo);
 }
+
+#[test]
+fn soft_and_hard_breaks_are_editable_source_spans() {
+    for body in ["first\nsecond", "first  \r\nsecond", "first\\\nsecond"] {
+        let mut session = rich(body);
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.projection.as_ref().unwrap().visible_text, "first\nsecond\n");
+        let receipt = ok(apply(&mut session, 5, 6, EditOperation::InsertText { text: " ".into() }));
+        assert_eq!(receipt.snapshot.body, "first second");
+        assert_eq!(ok(session.undo()).snapshot.body, body);
+    }
+}
