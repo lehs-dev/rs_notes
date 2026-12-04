@@ -9,4 +9,4 @@ Draft milestones, not implementation tasks or delivery dates. See [requirements]
 - **Later:** encryption, drawing, recording/transcription, OCR. No collaboration/cloud service commitment.
 
 ## Gates
-S01–S05 reviewed and merged before implementation planning; editor proof of concept and storage contract validated before dependent parallel work; core tasks in dependency order; independent scoped PRs, reviewer and CI checks; final local GNOME/Wayland verification by Codex and human approval. The planner owns actual task graph. No implementation is authorized by this roadmap alone.
+S01–S05 reviewed and merged before implementation planning (see [handover](HANDOVER.md)); editor proof of concept and storage contract validated before dependent parallel work; core tasks in dependency order; independent scoped PRs, reviewer and CI checks; final local GNOME/Wayland verification by Codex and human approval. The planner owns actual task graph. No implementation is authorized by this roadmap alone.

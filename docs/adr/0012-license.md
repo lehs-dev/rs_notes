@@ -11,4 +11,4 @@ GPL-3.0-or-later.
 Human Orchestrator selected this distribution license.
 
 ## Consequences and implementation notes
-Include the complete license text and appropriate metadata before source distribution; audit dependencies and assets. License file delivery remains pending S05.
+Include the complete license text and appropriate metadata before source distribution; audit dependencies and assets. Full GPL version 3 license text is included in [LICENSE](../../LICENSE) from the SPDX license-list-data GPL-3.0-or-later text; the project license remains GPL-3.0-or-later per this ADR. Source/package notices and dependency review are implementation/release obligations.

@@ -9,8 +9,8 @@ A planned native GNOME/Wayland personal note-taking application written in Rust,
 - Local Markdown library with a rebuildable SQLite search index
 - One library, nested folders, recoverable deletion (30 days)
 - English and Vietnamese; Flatpak and Cargo distribution
-- Selected license: GPL-3.0-or-later (full license file pending)
+- License: [GPL-3.0-or-later](LICENSE)
 
 Start with [the specification index](docs/INDEX.md), [product specification](docs/PRODUCT_SPEC.md), [requirements](docs/REQUIREMENTS.md), [roadmap](docs/ROADMAP.md) and [accepted decisions](docs/adr/README.md).
 
-The Human Orchestrator approves product scope, architecture, contracts and merges. Draft specifications are not authorization to implement. No code exists yet.
+The Human Orchestrator approves product scope, architecture, contracts and merges. S02–S04 approved; S05 and final baseline review/merge pending. Read [AGENTS.md](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [handover](docs/HANDOVER.md). Draft specifications are not authorization to implement. No code exists yet.
