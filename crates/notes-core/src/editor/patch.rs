@@ -321,6 +321,95 @@ fn safe_target(target: &str) -> bool {
             .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '<' | '>' | '\\'))
 }
 
+// A mixed selection is formatted as a single logical transaction, using
+// individually verified raw runs. Existing wrappers and whitespace at their
+// boundaries are retained. Reject ambiguous nesting rather than flatten it.
+fn mixed_mark_patch(
+    body: &str,
+    projection: &DocumentProjection,
+    selected: ByteRange,
+    mark: Mark,
+    enabled: bool,
+) -> Result<Patch, ErrorCode> {
+    let envelope = copy_envelope(body, projection, selected)?;
+    let kind = mark_kind(mark);
+    let mut runs: Vec<(ByteRange, ByteRange, Option<super::NodeId>)> = Vec::new();
+    for entry in &projection.mapping {
+        let range = ByteRange {
+            start: entry.visible.start.max(selected.start),
+            end: entry.visible.end.min(selected.end),
+        };
+        if range.start >= range.end { continue; }
+        let visible = &projection.visible_text[range.start..range.end];
+        if !matches!(entry.representation, super::SourceRepresentation::Source(_)) {
+            if visible.chars().all(char::is_whitespace) { continue; }
+            return Err(ErrorCode::ProtectedRange);
+        }
+        let raw = to_source(body, projection, range)?;
+        let owner = enclosing(projection, raw, kind).map(|node| node.id);
+        if owner.is_some() == enabled { continue; }
+        if let Some((prior, prior_raw, prior_owner)) = runs.last_mut()
+            && prior.end == range.start && prior_raw.end == raw.start && *prior_owner == owner
+        {
+            prior.end = range.end;
+            prior_raw.end = raw.end;
+        } else {
+            runs.push((range, raw, owner));
+            if runs.len() > 128 { return Err(ErrorCode::UnsupportedEdit); }
+        }
+    }
+    let mut candidate = body.to_owned();
+    let mut parsed = projection.clone();
+    let operation = EditOperation::SetInlineMark { mark, enabled };
+    for (mut range, _, _) in runs.into_iter().rev() {
+        if enabled {
+            let text = &parsed.visible_text[range.start..range.end];
+            let trimmed = text.trim();
+            if trimmed.is_empty() { continue; }
+            range.start += text.len() - text.trim_start().len();
+            range.end = range.start + trimmed.len();
+        }
+        // Guard the non-recursive path and validate each candidate before
+        // applying the next one. Formatting must not change visible offsets.
+        to_source(&candidate, &parsed, range)?;
+        let patch = rich_patch(&candidate, &parsed, range, &operation, &[])?;
+        let updated = patch.candidate(&candidate)?;
+        if updated == candidate { return Err(ErrorCode::UnsupportedEdit); }
+        let next = crate::markdown::parse(&updated, projection.generation)
+            .ok().and_then(|value| value.projection)
+            .ok_or(ErrorCode::UnsupportedEdit)?;
+        verify(&candidate, &parsed, &updated, &next, &patch)?;
+        if next.visible_text != projection.visible_text { return Err(ErrorCode::UnsupportedEdit); }
+        candidate = updated;
+        parsed = next;
+    }
+    // Confirm the requested mark state across every selected non-space span.
+    for entry in &parsed.mapping {
+        let range = ByteRange {
+            start: selected.start.max(entry.visible.start),
+            end: selected.end.min(entry.visible.end),
+        };
+        if range.start >= range.end || parsed.visible_text[range.start..range.end].trim().is_empty() {
+            continue;
+        }
+        let raw = to_source(&candidate, &parsed, range)?;
+        if enclosing(&parsed, raw, kind).is_some() != enabled {
+            return Err(ErrorCode::UnsupportedEdit);
+        }
+    }
+    if candidate == body { return Ok(Patch::new(envelope, body[envelope.start..envelope.end].to_owned())); }
+    // The sub-patches were each checked. Reduce the resulting diff to its
+    // common UTF-8 prefix/suffix, keeping all bytes outside it identical.
+    let mut start = body.bytes().zip(candidate.bytes()).take_while(|(a,b)| a == b).count();
+    while !body.is_char_boundary(start) || !candidate.is_char_boundary(start) { start -= 1; }
+    let mut suffix = body[start..].bytes().rev().zip(candidate[start..].bytes().rev()).take_while(|(a,b)| a == b).count();
+    while !body.is_char_boundary(body.len() - suffix) || !candidate.is_char_boundary(candidate.len() - suffix) { suffix -= 1; }
+    let range = ByteRange { start, end: body.len() - suffix };
+    let mut patch = Patch::new(range, candidate[start..candidate.len() - suffix].to_owned());
+    patch.expected_visible = Some(projection.visible_text.clone());
+    Ok(patch)
+}
+
 pub(super) fn rich_patch(
     body: &str,
     projection: &DocumentProjection,
@@ -373,7 +462,15 @@ pub(super) fn rich_patch(
     let raw = if matches!(operation, EditOperation::SetBlockStyle { .. }) {
         copy_envelope(body, projection, selected)?
     } else {
-        to_source(body, projection, selected)?
+        match to_source(body, projection, selected) {
+            Ok(raw) => raw,
+            Err(ErrorCode::UnsupportedEdit | ErrorCode::ProtectedRange)
+                if let EditOperation::SetInlineMark { mark, enabled } = operation =>
+            {
+                return mixed_mark_patch(body, projection, selected, *mark, *enabled);
+            }
+            Err(code) => return Err(code),
+        }
     };
     let selection = &visible[selected.start..selected.end];
     let mut patch = match operation {

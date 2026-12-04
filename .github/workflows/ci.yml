@@ -29,6 +29,19 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
           rustc --version
           cargo --version
+      - name: Extract candidate editor rustfmt output (draft only)
+        run: |
+          cargo fmt --all
+          python3 - <<'PY'
+          import pathlib
+          paths = [pathlib.Path("crates/notes-core/src/lib.rs"), pathlib.Path("crates/notes-core/src/markdown/mod.rs"), pathlib.Path("crates/notes-core/src/markdown/spans.rs"), pathlib.Path("crates/notes-core/src/api/editor_types.rs")]
+          paths += sorted(pathlib.Path("crates/notes-core/src/editor").rglob("*.rs"))
+          for path in paths:
+              print("CORE010_FILE_BEGIN", path)
+              print(path.read_text(), end="")
+              print("CORE010_FILE_END", path)
+          PY
+          git diff --exit-code -- crates/notes-core
       - run: cargo fmt --all -- --check
 
   headless-core:
