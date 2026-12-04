@@ -402,19 +402,26 @@ impl Walk<'_> {
             }
             NodeValue::CodeBlock(code) => self.append(&code.literal, None),
             NodeValue::SoftBreak | NodeValue::LineBreak => {
-                if let Some(range) = span.filter(|range| !opaque && range.start >= self.last_source_end) {
+                if let Some(range) =
+                    span.filter(|range| !opaque && range.start >= self.last_source_end)
+                {
                     let start = self.text.len();
                     self.text.push('\n');
                     self.mapping.push(SourceMapEntry {
-                        visible: ByteRange { start, end: self.text.len() },
+                        visible: ByteRange {
+                            start,
+                            end: self.text.len(),
+                        },
                         representation: SourceRepresentation::Source(range),
                     });
                     self.last_source_end = range.end;
                 } else {
-                    if !opaque { self.fail_mapping(SourceOnlyReason::AmbiguousMapping); }
+                    if !opaque {
+                        self.fail_mapping(SourceOnlyReason::AmbiguousMapping);
+                    }
                     self.append("\n", None);
                 }
-            },
+            }
             NodeValue::HtmlBlock(_)
             | NodeValue::HtmlInline(_)
             | NodeValue::ThematicBreak(_)
