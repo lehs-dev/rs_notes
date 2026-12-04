@@ -28,7 +28,7 @@ Implementation owner proposed Session 03; milestone Core Foundation (v0.1 plus s
 | CORE-007 | Library & Note Lifecycle Services | 03 (proposed) | CORE-004, CORE-005, CORE-006 | G4C | Blocked (dependencies) | `core/core-007-lifecycle-services` |
 | CORE-008 | Destructive Operations & Recovery Services | 03 (proposed) | CORE-007 | G4D | Blocked (dependencies) | `core/core-008-trash-recovery` |
 | CORE-009 | Core Runtime & Command Protocol | 03 (proposed) | CORE-008 | G5A | Blocked (dependencies) | `core/core-009-runtime` |
-| CORE-010 | Pure Editor Engine | 03 | CORE-005 | G5B/E1 | In Progress | `core/core-010-editor-engine` |
+| CORE-010 | Pure Editor Engine | 03 | CORE-005 | G5B/E1 | PR Open | `core/core-010-editor-engine` |
 | CORE-011 | GTK Application, Bridge & Autosave Coordinator | 03 (proposed) | CORE-009, CORE-010 | G6A | Blocked (dependencies) | `core/core-011-gtk-bridge` |
 | CORE-012 | Native GtkTextView Editor PoC | 03 (proposed) | CORE-011 | G6B/E2 | Blocked (dependencies) | `core/core-012-native-editor-poc` |
 | CORE-013 | Flatpak & Directory Access PoC | 03 (proposed) | CORE-011 | G6C | Blocked (dependencies) | `core/core-013-flatpak-poc` |
@@ -50,7 +50,7 @@ Base `ff73cd9d24722dc1ca3034030ee6c62cb4f9edd4`; PR #2 head `a530857ab7b548e91e4
 | CORE-007 | AC-CF001-04, AC-CF001-05, AC-CF001-07, AC-CF006-04, AC-CF006-06 | core/src/services/ library/note/folder/settings/import/export; tests. | Unassigned / none / none / Not run | CORE-004, CORE-005, CORE-006 not verified |
 | CORE-008 | AC-CF002-02, AC-CF002-03, AC-CF002-04, AC-CF002-05, AC-CF002-06, AC-CF004-02, AC-CF004-06, AC-CF004-07 | core/src/services/ trash/recovery/draft export; exact durable-save seam assigned from 007; tests. | Unassigned / none / none / Not run | CORE-007 not verified |
 | CORE-009 | AC-CF001-01, AC-CF001-03, AC-CF003-01, AC-CF003-02, AC-CF003-03, AC-CF003-04, AC-CF003-05, AC-CF003-06, AC-CF005-02, AC-CF005-03, AC-CF005-05, AC-CF006-05 | core/src/runtime/, scoped module exports and tests. | Unassigned / none / none / Not run | CORE-008 not verified |
-| CORE-010 | AC-CF007-01, AC-CF007-02, AC-CF007-03, AC-CF007-05 | core/src/editor/, explicitly scoped markdown seam; pure fixtures. | Base `17fbe52f25da2b1dbe1a20b2dc9cc99f93b48c76`; implementation in progress. | E1 evidence pending |
+| CORE-010 | AC-CF007-01, AC-CF007-02, AC-CF007-03, AC-CF007-05 | core/src/editor/, explicitly scoped markdown seam; pure fixtures. | Base `17fbe52f25da2b1dbe1a20b2dc9cc99f93b48c76`; [PR #7](https://github.com/lehs-dev/rs_notes/pull/7), E1 evidence in PR discussion. | E1 evidence pending |
 | CORE-011 | AC-CF001-06, AC-CF003-07, AC-CF004-04, AC-CF004-05, AC-CF004-08, AC-CF005-04 | gtk/src/main.rs, application.rs, window.rs, bridge/, state/, controllers/, views/recovery/ (proposed), i18n.rs, resources/, po/, tests. | Unassigned / none / none / Not run | CORE-009, CORE-010 not verified |
 | CORE-012 | AC-CF007-04, AC-CF007-06 | gtk/src/editor/; explicitly assigned shared window/controller integration; native tests. | Unassigned / none / none / Not run | CORE-011 not verified |
 | CORE-013 | Task-specific and supporting criteria | data/, packaging/flatpak/, gtk/src/integration/, scoped actions and packaging CI; tests. | Unassigned / none / none / Not run | CORE-011 not verified |

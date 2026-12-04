@@ -82,7 +82,7 @@ pub struct ClipboardPayload {
 #[derive(Clone)]
 pub struct EditorError {
     pub code: crate::error::ErrorCode,
-    pub safe_context: crate::error::ErrorContext,
+    pub safe_context: Box<crate::error::ErrorContext>,
     pub recovery_candidate: Option<String>,
 }
 

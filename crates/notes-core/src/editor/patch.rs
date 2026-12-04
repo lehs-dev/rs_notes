@@ -12,7 +12,8 @@ pub(super) struct Patch {
     pub affected: ByteRange,
     pub replacement: String,
     pub expected_visible: Option<String>,
-    pub required_kind: Option<u8>,
+    pub required_kind: Option<(u8, u64)>,
+    pub preserve_ancestors: bool,
     pub permit_new_protection: bool,
 }
 
@@ -24,6 +25,7 @@ impl Patch {
             replacement,
             expected_visible: None,
             required_kind: None,
+            preserve_ancestors: false,
             permit_new_protection: false,
         }
     }
@@ -256,21 +258,23 @@ pub(super) fn rich_patch(
         );
         patch.affected = node.source;
         patch.expected_visible = Some(visible.clone());
-        patch.required_kind = Some(4);
+        patch.required_kind = Some((4, if checked { 1 } else { 2 }));
         return Ok(patch);
     }
     let raw = to_source(body, projection, selected)?;
     let selection = &visible[selected.start..selected.end];
     let mut patch = match operation {
         EditOperation::InsertText { text } => {
-            let mut replacement = literal(text);
-            if marks.contains(&Mark::Code) {
-                replacement = wrap(text, Mark::Code);
-            }
+            let code = enclosing(projection, raw, 12);
+            let mut replacement = if code.is_some() { text.clone() } else { literal(text) };
+            if code.is_none() && marks.contains(&Mark::Code) { replacement = wrap(text, Mark::Code); }
             for &mark in marks.iter().filter(|mark| **mark != Mark::Code) {
-                replacement = wrap(&replacement, mark);
+                if enclosing(projection, raw, mark_kind(mark)).is_none() {
+                    replacement = wrap(&replacement, mark);
+                }
             }
             let mut patch = Patch::new(raw, replacement);
+            patch.preserve_ancestors = !text.contains(['\r', '\n']);
             patch.expected_visible = Some(visible_replacement(visible, selected, text));
             patch
         }
@@ -281,6 +285,7 @@ pub(super) fn rich_patch(
         }
         EditOperation::DeleteSelection => {
             let mut patch = Patch::new(raw, String::new());
+            patch.preserve_ancestors = true;
             patch.expected_visible = Some(visible_replacement(visible, selected, ""));
             patch
         }
@@ -289,6 +294,9 @@ pub(super) fn rich_patch(
             if let Some(node) = enclosing(projection, raw, kind) {
                 if *enabled {
                     return Ok(Patch::new(raw, body[raw.start..raw.end].to_owned()));
+                }
+                if node.children.iter().any(|child| !matches!(child.kind, NodeKind::Text)) {
+                    return Err(ErrorCode::UnsupportedEdit);
                 }
                 // Split a simple marked span around the selected literal range.
                 // Refuse nested/ambiguous delimiters instead of flattening them.
@@ -332,7 +340,7 @@ pub(super) fn rich_patch(
                 };
                 let mut patch = Patch::new(raw, wrap(content, *mark));
                 patch.expected_visible = Some(visible.clone());
-                patch.required_kind = Some(kind);
+                patch.required_kind = Some((kind, 0));
                 patch
             } else {
                 Patch::new(raw, body[raw.start..raw.end].to_owned())
@@ -360,10 +368,10 @@ pub(super) fn rich_patch(
             let mut patch = Patch::new(line, format!("{}{marker}{content}", &old[..indent]));
             patch.expected_visible = Some(visible.clone());
             patch.required_kind = Some(match style {
-                BlockStyle::Paragraph => 1,
-                BlockStyle::H1 | BlockStyle::H2 | BlockStyle::H3 => 2,
-                BlockStyle::Quote => 5,
-                _ => 4,
+                BlockStyle::Paragraph => (1, 0), BlockStyle::H1 => (2, 1),
+                BlockStyle::H2 => (2, 2), BlockStyle::H3 => (2, 3),
+                BlockStyle::Quote => (5, 0), BlockStyle::OrderedList => (3, 1),
+                BlockStyle::UnorderedList => (3, 0), BlockStyle::Checklist => (4, 1),
             });
             patch
         }
@@ -380,6 +388,11 @@ pub(super) fn rich_patch(
                 let replacement = if item.is_some() {
                     if task.is_some() {
                         format!("\n{}- [ ] ", &old[..indent])
+                    } else if old[indent..marker_end].bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+                        let marker = &old[indent..marker_end];
+                        let digits = marker.bytes().take_while(|b| b.is_ascii_digit()).count();
+                        let number = marker[..digits].parse::<u64>().ok().and_then(|value| value.checked_add(1)).filter(|value| *value <= 999_999_999).ok_or(ErrorCode::UnsupportedEdit)?;
+                        format!("\n{}{number}. ", &old[..indent])
                     } else {
                         format!("\n{}", &old[..marker_end])
                     }
@@ -455,7 +468,8 @@ pub(super) fn rich_patch(
                 .rsplit(['\r', '\n'])
                 .next()
                 .unwrap_or("");
-            let (previous_indent, previous_marker, _) = prefix(previous);
+            let (previous_indent, previous_marker, previous_task) = prefix(previous);
+            let previous_marker = previous_marker - if previous_task.is_some() { 4 } else { 0 };
             let replacement = if matches!(operation, EditOperation::Indent) {
                 if previous_marker <= previous_indent || previous_indent > indent {
                     return Err(ErrorCode::UnsupportedEdit);
@@ -473,12 +487,13 @@ pub(super) fn rich_patch(
                 patch.affected = list.source;
             }
             patch.expected_visible = Some(visible.clone());
-            patch.required_kind = Some(4);
+            patch.required_kind = Some((4, match item.kind { NodeKind::ListItem { task: Some(false) } => 1, NodeKind::ListItem { task: Some(true) } => 2, _ => 0 }));
             patch
         }
         EditOperation::InsertRule => {
+            if selected.start != selected.end { return Err(ErrorCode::UnsupportedEdit); }
             let mut patch = Patch::new(raw, "\n\n---\n\n".into());
-            patch.required_kind = Some(6);
+            patch.required_kind = Some((6, 0));
             patch.expected_visible = Some(visible_replacement(visible, selected, "\n"));
             patch
         }
@@ -488,7 +503,7 @@ pub(super) fn rich_patch(
             }
             let range = enclosing(projection, raw, 13).map_or(raw, |node| node.source);
             let mut patch = Patch::new(range, format!("[{}](<{}>)", literal(label), target));
-            patch.required_kind = Some(13);
+            patch.required_kind = Some((13, 0));
             patch.expected_visible = Some(visible_replacement(visible, selected, label));
             patch
         }
@@ -604,9 +619,27 @@ pub(super) fn verify(
     if expected != actual {
         return Err(ErrorCode::UnsupportedEdit);
     }
+    if patch.preserve_ancestors {
+        let all_new: BTreeSet<_> = nodes(&new.blocks).map(|node| (node.source.start, node.source.end, kind_key(&node.kind))).collect();
+        for node in nodes(&old.blocks).filter(|node| {
+            contains(node.source, patch.range)
+                && (node.source.start < patch.range.start || patch.range.end < node.source.end)
+                && !matches!(node.kind, NodeKind::Text | NodeKind::Break)
+        }) {
+            let end = shifted(node.source.end, patch).ok_or(ErrorCode::InternalInvariant)?;
+            if !all_new.contains(&(node.source.start, end, kind_key(&node.kind))) {
+                return Err(ErrorCode::UnsupportedEdit);
+            }
+        }
+    }
+    // Compare literal source mappings outside the authorized semantic scope,
+    // including portions of a Text node that were split/merged by the parser.
+    // This catches adjacent entity/delimiter changes even when node kinds agree.
+    super::mapping::verify_untouched_text(old, new, patch.affected, patch.range, patch.replacement.len())?;
     if let Some(kind) = patch.required_kind
         && !nodes(&new.blocks).any(|node| {
-            kind_key(&node.kind).0 == kind
+            let key = kind_key(&node.kind);
+            (key.0, key.1) == kind
                 && (intersects(node.source, affected_new) || contains(node.source, affected_new))
         })
     {

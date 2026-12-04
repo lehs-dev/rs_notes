@@ -254,3 +254,106 @@ fn find_is_casefolded_grapheme_safe_and_copy_is_nonmutating() {
     assert_eq!(session.snapshot().body, original.body);
     assert!(!session.snapshot().can_undo);
 }
+
+#[test]
+fn all_inline_mark_variants_apply_and_remove_without_source_loss() {
+    for (mark, marked) in [(Mark::Bold, "**world**"), (Mark::Italic, "*world*"), (Mark::Strike, "~~world~~"), (Mark::Code, "`world`")] {
+        let mut session = rich("hello world");
+        let receipt = ok(apply(&mut session, 6, 11, EditOperation::SetInlineMark { mark, enabled: true }));
+        assert_eq!(receipt.snapshot.body, format!("hello {marked}"));
+        assert_eq!(receipt.snapshot.projection.as_ref().unwrap().visible_text, "hello world\n");
+        let receipt = ok(apply(&mut session, 6, 11, EditOperation::SetInlineMark { mark, enabled: false }));
+        assert_eq!(receipt.snapshot.body, "hello world");
+    }
+}
+
+#[test]
+fn literal_markup_is_escaped_and_remains_editable() {
+    let mut session = rich("hello world");
+    let receipt = ok(apply(&mut session, 6, 11, EditOperation::InsertText { text: "*literal*".into() }));
+    assert_eq!(receipt.snapshot.body, "hello \\*literal\\*");
+    assert_eq!(receipt.snapshot.projection.as_ref().unwrap().visible_text, "hello *literal*\n");
+    let receipt = ok(apply(&mut session, 7, 14, EditOperation::InsertText { text: "text".into() }));
+    assert_eq!(receipt.snapshot.body, "hello \\*text\\*");
+    assert_eq!(receipt.snapshot.projection.as_ref().unwrap().visible_text, "hello *text*\n");
+}
+
+#[test]
+fn all_single_block_styles_have_expected_canonical_source() {
+    for (style, expected) in [
+        (BlockStyle::H1, "# hello"), (BlockStyle::H2, "## hello"), (BlockStyle::H3, "### hello"),
+        (BlockStyle::Quote, "> hello"), (BlockStyle::OrderedList, "1. hello"),
+        (BlockStyle::UnorderedList, "- hello"), (BlockStyle::Checklist, "- [ ] hello"),
+    ] {
+        let mut session = rich("hello");
+        let receipt = ok(apply(&mut session, 0, 5, EditOperation::SetBlockStyle { style }));
+        assert_eq!(receipt.snapshot.body, expected);
+        assert_eq!(receipt.snapshot.projection.as_ref().unwrap().visible_text, "hello\n");
+        assert_eq!(ok(apply(&mut session, 0, 5, EditOperation::SetBlockStyle { style: BlockStyle::Paragraph })).snapshot.body, "hello");
+    }
+}
+
+#[test]
+fn split_merge_and_list_continuation_are_source_patches() {
+    let mut session = rich("helloworld");
+    assert_eq!(ok(apply(&mut session, 5, 5, EditOperation::SplitBlock)).snapshot.body, "hello\n\nworld");
+    assert_eq!(ok(apply(&mut session, 6, 6, EditOperation::MergeBackward)).snapshot.body, "helloworld");
+    let mut session = rich("3. firstsecond");
+    assert_eq!(ok(apply(&mut session, 5, 5, EditOperation::SplitBlock)).snapshot.body, "3. first\n4. second");
+    let mut session = rich("- [x] firstsecond");
+    assert_eq!(ok(apply(&mut session, 5, 5, EditOperation::SplitBlock)).snapshot.body, "- [x] first\n- [ ] second");
+}
+
+#[test]
+fn list_indent_outdent_preserves_item_text_and_history() {
+    let mut session = rich("- one\n- two");
+    let receipt = ok(apply(&mut session, 4, 4, EditOperation::Indent));
+    assert_eq!(receipt.snapshot.body, "- one\n  - two");
+    let receipt = ok(apply(&mut session, 4, 4, EditOperation::Outdent));
+    assert_eq!(receipt.snapshot.body, "- one\n- two");
+    assert_eq!(ok(session.undo()).snapshot.body, "- one\n  - two");
+}
+
+#[test]
+fn link_set_remove_and_rule_are_semantically_checked() {
+    let mut session = rich("hello world");
+    let receipt = ok(apply(&mut session, 6, 11, EditOperation::SetLink { label: "world".into(), target: "https://example.test".into() }));
+    assert_eq!(receipt.snapshot.body, "hello [world](<https://example.test>)");
+    let receipt = ok(apply(&mut session, 6, 11, EditOperation::RemoveLink));
+    assert_eq!(receipt.snapshot.body, "hello world");
+    let result = apply(&mut session, 6, 11, EditOperation::SetLink { label: "world".into(), target: "javascript:alert(1)".into() });
+    assert!(matches!(result, Err(error) if error.code == ErrorCode::UnsupportedEdit));
+    assert_eq!(session.snapshot().body, "hello world");
+    let mut session = rich("helloworld");
+    let receipt = ok(apply(&mut session, 5, 5, EditOperation::InsertRule));
+    assert_eq!(receipt.snapshot.body, "hello\n\n---\n\nworld");
+    assert!(mapping::nodes(&receipt.snapshot.projection.unwrap().blocks).any(|node| matches!(node.kind, NodeKind::Rule)));
+}
+
+#[test]
+fn protected_neighbor_bytes_and_explicit_markdown_paste_are_preserved() {
+    let mut session = rich("hello\r\n\r\n```\r\nprotected\r\n```\r\n");
+    let receipt = ok(apply(&mut session, 0, 5, EditOperation::InsertText { text: "world".into() }));
+    assert_eq!(receipt.snapshot.body, "world\r\n\r\n```\r\nprotected\r\n```\r\n");
+    let mut session = rich("hello");
+    let paste = "[label][ref]\n\n[ref]: https://example.test\n";
+    let receipt = ok(apply(&mut session, 0, 5, EditOperation::PasteMarkdown { text: paste.into() }));
+    assert_eq!(receipt.snapshot.body, paste);
+    assert_eq!(receipt.snapshot.mode, EditorMode::Source);
+    assert_eq!(receipt.notice, Some(EditorNotice::SourceOnly));
+    assert_eq!(ok(session.undo()).snapshot.body, "hello");
+}
+
+#[test]
+fn history_is_bounded_and_new_edit_clears_redo() {
+    let mut session = ok(EditorSession::open(String::new(), EditorMode::Source));
+    for i in 0..105 {
+        ok(apply(&mut session, i, i, EditOperation::InsertText { text: "x".into() }));
+    }
+    for _ in 0..100 { assert!(ok(session.undo()).changed); }
+    assert!(!ok(session.undo()).changed);
+    assert_eq!(session.snapshot().body, "xxxxx");
+    assert!(session.snapshot().can_redo);
+    ok(apply(&mut session, 0, 0, EditOperation::InsertText { text: "y".into() }));
+    assert!(!session.snapshot().can_redo);
+}

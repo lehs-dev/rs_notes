@@ -37,7 +37,7 @@ pub struct EditorSession {
 fn error(code: ErrorCode, candidate: Option<String>) -> EditorError {
     EditorError {
         code,
-        safe_context: ErrorContext::default(),
+        safe_context: Box::new(ErrorContext::default()),
         recovery_candidate: candidate,
     }
 }
@@ -194,12 +194,12 @@ impl EditorSession {
         };
     }
 
-    fn history_entry(&self) -> HistoryEntry {
+    fn history_entry_for(&self, selection: Selection) -> HistoryEntry {
         HistoryEntry {
             body: self.body.clone(),
             mode: self.mode,
-            source_anchor: self.source_offset(self.selection.anchor),
-            source_focus: self.source_offset(self.selection.focus),
+            source_anchor: self.source_offset(selection.anchor),
+            source_focus: self.source_offset(selection.focus),
             marks: self.marks.clone(),
         }
     }
@@ -351,7 +351,7 @@ impl EditorSession {
         } else {
             None
         };
-        let history = self.history_entry();
+        let history = self.history_entry_for(request.selection);
         self.undo.push_back(history);
         self.redo.clear();
         trim_history(&mut self.undo, &mut self.redo);
@@ -400,7 +400,7 @@ impl EditorSession {
             None
         };
         let fallback = entry.mode == EditorMode::Rich && projection.is_none();
-        let current = self.history_entry();
+        let current = self.history_entry_for(self.selection);
         if redo {
             self.redo.pop_back();
             self.undo.push_back(current);

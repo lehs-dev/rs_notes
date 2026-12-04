@@ -178,21 +178,35 @@ fn derive(text: &str) -> DerivedText {
 
 // Comrak may decode ASCII punctuation escapes in a text span. Validate the
 // exact transformation rather than guessing a byte offset for decoded text.
-fn escaped_literal_matches(raw: &str, visible: &str) -> bool {
+fn escaped_segments(raw: &str, visible: &str) -> Option<Vec<(ByteRange, ByteRange)>> {
     let mut decoded = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
+    let mut chars = raw.char_indices().peekable();
+    let mut segments: Vec<(ByteRange, ByteRange)> = Vec::new();
     let mut escaped = false;
-    while let Some(ch) = chars.next() {
-        if ch == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
-            if let Some(next) = chars.next() {
-                decoded.push(next);
-                escaped = true;
-            }
+    while let Some((start, ch)) = chars.next() {
+        let visible_start = decoded.len();
+        let value = if ch == '\\' && chars.peek().is_some_and(|(_, ch)| ch.is_ascii_punctuation()) {
+            escaped = true;
+            chars.next()?.1
+        } else { ch };
+        decoded.push(value);
+        let end = chars.peek().map_or(raw.len(), |(offset, _)| *offset);
+        let source = ByteRange { start, end };
+        let text = ByteRange { start: visible_start, end: decoded.len() };
+        if let Some((previous_raw, previous_text)) = segments.last_mut()
+            && previous_raw.end == source.start
+            && previous_text.end == text.start
+            && previous_raw.end - previous_raw.start == previous_text.end - previous_text.start
+            && source.end - source.start == text.end - text.start
+        {
+            previous_raw.end = source.end;
+            previous_text.end = text.end;
         } else {
-            decoded.push(ch);
+            segments.push((source, text));
+            if segments.len() > MAX_NODES { return None; }
         }
     }
-    escaped && decoded == visible
+    (escaped && decoded == visible).then_some(segments)
 }
 
 struct Walk<'a> {
@@ -231,14 +245,21 @@ impl Walk<'_> {
                 self.last_source_end = range.end;
                 SourceRepresentation::Source(range)
             }
-            Some(range)
-                if range.start >= self.last_source_end
-                    && escaped_literal_matches(&self.source[range.start..range.end], text) =>
-            {
-                // A decoded escape sequence is an atomic mapped span. Consumers
-                // may edit its full span but must not guess interior raw offsets.
-                self.last_source_end = range.end;
-                SourceRepresentation::Source(range)
+            Some(range) if range.start >= self.last_source_end => {
+                if let Some(segments) = escaped_segments(&self.source[range.start..range.end], text) {
+                    // Every decoded escape maps to its full raw token; ordinary
+                    // neighboring UTF-8 bytes remain independently editable.
+                    for (raw, visible) in segments {
+                        self.mapping.push(SourceMapEntry {
+                            visible: ByteRange { start: start + visible.start, end: start + visible.end },
+                            representation: SourceRepresentation::Source(ByteRange { start: range.start + raw.start, end: range.start + raw.end }),
+                        });
+                    }
+                    self.last_source_end = range.end;
+                    return;
+                }
+                self.fail_mapping(SourceOnlyReason::AmbiguousMapping);
+                SourceRepresentation::Generated
             }
             Some(_) => {
                 self.fail_mapping(SourceOnlyReason::AmbiguousMapping);
