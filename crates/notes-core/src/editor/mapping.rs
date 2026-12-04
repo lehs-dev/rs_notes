@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{ByteRange, DocumentNode, DocumentProjection, SourceRepresentation};
+use super::{ByteRange, DocumentNode, DocumentProjection, NodeKind, SourceRepresentation};
 use crate::api::ErrorCode;
 
 pub(super) fn ordered(anchor: usize, focus: usize) -> ByteRange {
@@ -129,6 +129,15 @@ pub(super) fn to_source(
 }
 
 pub(super) fn to_visible(projection: &DocumentProjection, offset: usize) -> usize {
+    // An empty trailing list item has no literal text. The trailing generated
+    // separator is its distinct caret position rather than the previous item.
+    if let Some(last_item) = nodes(&projection.blocks).filter(|node| matches!(node.kind, NodeKind::ListItem { .. })).last()
+        && last_item.children.is_empty()
+        && offset >= last_item.source.start
+        && projection.blocks.last().is_some_and(|block| block.source.end == last_item.source.end)
+    {
+        return projection.visible_text.len();
+    }
     let mut nearest = (usize::MAX, 0);
     for entry in &projection.mapping {
         if let SourceRepresentation::Source(raw) = entry.representation {
@@ -247,4 +256,70 @@ pub(super) fn verify_untouched_text(
         }
     }
     Ok(())
+}
+
+/// Envelope for explicit structural operations and copy only, never plain
+/// text deletion. Generated separators are allowed; opaque text is not.
+pub(super) fn copy_envelope(body: &str, projection: &DocumentProjection, selected: ByteRange) -> Result<ByteRange, ErrorCode> {
+    if selected.start == selected.end { return to_source(body, projection, selected); }
+    if !selected.is_valid_for(&projection.visible_text) { return Err(ErrorCode::InvalidSelection); }
+    let mut result: Option<ByteRange> = None;
+    for entry in &projection.mapping {
+        let start = entry.visible.start.max(selected.start);
+        let end = entry.visible.end.min(selected.end);
+        if start >= end { continue; }
+        if let SourceRepresentation::Source(raw) = entry.representation {
+            let start = raw_offset(entry.visible, raw, start).ok_or(ErrorCode::InvalidSelection)?;
+            let end = raw_offset(entry.visible, raw, end).ok_or(ErrorCode::InvalidSelection)?;
+            match &mut result {
+                Some(range) if range.end <= start => range.end = end,
+                Some(_) => return Err(ErrorCode::InvalidSelection),
+                None => result = Some(ByteRange { start, end }),
+            }
+        } else if !projection.visible_text[start..end].chars().all(char::is_whitespace) {
+            return Err(ErrorCode::ProtectedRange);
+        }
+    }
+    let range = result.ok_or(ErrorCode::InvalidSelection)?;
+    if !range.is_valid_for(body) { return Err(ErrorCode::InvalidSelection); }
+    if projection.protected_ranges.iter().any(|protected| intersects(range, *protected)) {
+        return Err(ErrorCode::ProtectedRange);
+    }
+    Ok(range)
+}
+
+/// Build an explicit Markdown clipboard representation for supported ranges.
+/// Edge wrappers are taken from their original verified inline node bounds.
+/// The caller reparses the result and checks the visible text.
+pub(super) fn markdown_copy(body: &str, projection: &DocumentProjection, selected: ByteRange) -> Option<String> {
+    if selected.start == selected.end { return Some(String::new()); }
+    let raw = copy_envelope(body, projection, selected).ok()?;
+    let mut prefix = String::new();
+    let mut suffixes = Vec::new();
+    for node in nodes(&projection.blocks) {
+        if !matches!(node.kind, NodeKind::Emphasis | NodeKind::Strong | NodeKind::Strike | NodeKind::Code | NodeKind::Link { .. }) { continue; }
+        let left_inside = node.source.start < raw.start && raw.start < node.source.end;
+        let right_inside = node.source.start < raw.end && raw.end < node.source.end;
+        if !left_inside && !right_inside { continue; }
+        let contents = if let Some((first, last)) = node.children.first().zip(node.children.last()) {
+            ByteRange { start: first.source.start, end: last.source.end }
+        } else {
+            let mut ranges = projection.mapping.iter().filter_map(|entry| {
+                if let SourceRepresentation::Source(span) = entry.representation
+                    && node.source.start <= span.start && span.end <= node.source.end { Some(span) } else { None }
+            });
+            let first = ranges.next()?;
+            let last = ranges.next_back().unwrap_or(first);
+            ByteRange { start: first.start, end: last.end }
+        };
+        if left_inside {
+            prefix.push_str(body.get(node.source.start..contents.start)?);
+        }
+        if right_inside {
+            suffixes.push(body.get(contents.end..node.source.end)?);
+        }
+    }
+    prefix.push_str(body.get(raw.start..raw.end)?);
+    for suffix in suffixes.into_iter().rev() { prefix.push_str(suffix); }
+    Some(prefix)
 }

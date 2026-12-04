@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::mapping::{intersects, nodes, to_source};
+use super::mapping::{copy_envelope, intersects, nodes, to_source};
 use super::{
     BlockStyle, ByteRange, DocumentNode, DocumentProjection, EditOperation, Mark, NodeKind,
 };
@@ -224,6 +224,63 @@ fn structural_scope(projection: &DocumentProjection, patch: ByteRange) -> ByteRa
     affected
 }
 
+fn style_prefix(style: BlockStyle) -> &'static str {
+    match style {
+        BlockStyle::Paragraph => "",
+        BlockStyle::H1 => "# ",
+        BlockStyle::H2 => "## ",
+        BlockStyle::H3 => "### ",
+        BlockStyle::Quote => "> ",
+        BlockStyle::OrderedList => "1. ",
+        BlockStyle::UnorderedList => "- ",
+        BlockStyle::Checklist => "- [ ] ",
+    }
+}
+
+fn style_kind(style: BlockStyle) -> (u8, u64) {
+    match style {
+        BlockStyle::Paragraph => (1, 0),
+        BlockStyle::H1 => (2, 1),
+        BlockStyle::H2 => (2, 2),
+        BlockStyle::H3 => (2, 3),
+        BlockStyle::Quote => (5, 0),
+        BlockStyle::OrderedList => (3, 1),
+        BlockStyle::UnorderedList => (3, 0),
+        BlockStyle::Checklist => (4, 1),
+    }
+}
+
+// A selection can cover several simple top-level blocks. Apply one logical
+// transaction while retaining their intervening whitespace and line endings.
+fn format_multiple_blocks(body: &str, projection: &DocumentProjection, raw: ByteRange, style: BlockStyle) -> Result<Patch, ErrorCode> {
+    let mut edits = Vec::new();
+    for node in &projection.blocks {
+        if !intersects(raw, node.source) { continue; }
+        if !matches!(node.kind, NodeKind::Paragraph | NodeKind::Heading(1..=3) | NodeKind::Quote) {
+            return Err(ErrorCode::UnsupportedEdit);
+        }
+        let line = line_range(body, node.source)?;
+        let text = &body[line.start..line.end];
+        let (indent, marker, _) = prefix(text);
+        let content = if matches!(node.kind, NodeKind::Paragraph) { indent } else { marker };
+        edits.push((line, format!("{}{}{}", &text[..indent], style_prefix(style), &text[content..])));
+    }
+    let (first, _) = edits.first().ok_or(ErrorCode::InvalidSelection)?;
+    let (last, _) = edits.last().ok_or(ErrorCode::InvalidSelection)?;
+    let range = ByteRange { start: first.start, end: last.end };
+    if projection.protected_ranges.iter().any(|protected| intersects(range, *protected)) {
+        return Err(ErrorCode::ProtectedRange);
+    }
+    let mut replacement = body[range.start..range.end].to_owned();
+    for (line, text) in edits.iter().rev() {
+        replacement.replace_range(line.start - range.start..line.end - range.start, text);
+    }
+    let mut patch = Patch::new(range, replacement);
+    patch.expected_visible = Some(projection.visible_text.clone());
+    patch.required_kind = Some(style_kind(style));
+    Ok(patch)
+}
+
 fn safe_target(target: &str) -> bool {
     ["http://", "https://", "mailto:"]
         .iter()
@@ -275,7 +332,11 @@ pub(super) fn rich_patch(
         patch.required_kind = Some((4, if checked { 1 } else { 2 }));
         return Ok(patch);
     }
-    let raw = to_source(body, projection, selected)?;
+    let raw = if matches!(operation, EditOperation::SetBlockStyle { .. }) {
+        copy_envelope(body, projection, selected)?
+    } else {
+        to_source(body, projection, selected)?
+    };
     let selection = &visible[selected.start..selected.end];
     let mut patch = match operation {
         EditOperation::InsertText { text } => {
@@ -371,6 +432,9 @@ pub(super) fn rich_patch(
             }
         }
         EditOperation::SetBlockStyle { style } => {
+            if line_range(body, raw).is_err() {
+                return format_multiple_blocks(body, projection, raw, *style);
+            }
             let line = line_range(body, raw)?;
             let old = &body[line.start..line.end];
             let (indent, end, _) = prefix(old);
@@ -379,28 +443,10 @@ pub(super) fn rich_patch(
                 || enclosing(projection, raw, 5).is_some();
             let end = if structural { end } else { indent };
             let content = &old[end..];
-            let marker = match style {
-                BlockStyle::Paragraph => "",
-                BlockStyle::H1 => "# ",
-                BlockStyle::H2 => "## ",
-                BlockStyle::H3 => "### ",
-                BlockStyle::Quote => "> ",
-                BlockStyle::OrderedList => "1. ",
-                BlockStyle::UnorderedList => "- ",
-                BlockStyle::Checklist => "- [ ] ",
-            };
+            let marker = style_prefix(*style);
             let mut patch = Patch::new(line, format!("{}{marker}{content}", &old[..indent]));
             patch.expected_visible = Some(visible.clone());
-            patch.required_kind = Some(match style {
-                BlockStyle::Paragraph => (1, 0),
-                BlockStyle::H1 => (2, 1),
-                BlockStyle::H2 => (2, 2),
-                BlockStyle::H3 => (2, 3),
-                BlockStyle::Quote => (5, 0),
-                BlockStyle::OrderedList => (3, 1),
-                BlockStyle::UnorderedList => (3, 0),
-                BlockStyle::Checklist => (4, 1),
-            });
+            patch.required_kind = Some(style_kind(*style));
             patch
         }
         EditOperation::SplitBlock => {
@@ -410,6 +456,7 @@ pub(super) fn rich_patch(
             let item = enclosing(projection, raw, 4);
             if item.is_some() && old[marker_end..].trim().is_empty() {
                 let mut patch = Patch::new(line, String::new());
+                patch.affected = structural_scope(projection, line);
                 patch.expected_visible = Some(visible.clone());
                 patch
             } else {

@@ -475,9 +475,11 @@ impl EditorSession {
             if range.start == 0 && range.end == projection.visible_text.len() {
                 Some(self.body.clone())
             } else {
-                to_source(&self.body, projection, range)
-                    .ok()
-                    .map(|raw| self.body[raw.start..raw.end].to_owned())
+                super::mapping::markdown_copy(&self.body, projection, range).filter(|candidate| {
+                    markdown::parse(candidate, ProjectionGeneration::new(0)).is_ok_and(|parsed| {
+                        parsed.derived.visible_text.trim_end_matches('\n') == plain.trim_end_matches('\n')
+                    })
+                })
             }
         } else {
             Some(plain.clone())
