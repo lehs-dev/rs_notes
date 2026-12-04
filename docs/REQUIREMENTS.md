@@ -1,6 +1,6 @@
 # Requirements
 
-S01 draft. IDs are stable; milestone assignments and acceptance details are proposed. Accepted ADRs constrain every requirement. S02 expands functional criteria; S03/S04 define implementation contracts.
+S01–S02 draft. IDs are stable; milestone assignments and acceptance details are proposed. Accepted ADRs constrain every requirement. [S02 UX specification](UX_SPEC.md) and [acceptance matrix](ACCEPTANCE_CRITERIA.md) expand functional criteria; S03/S04 define implementation contracts.
 
 | ID | Requirement | Milestone |
 |---|---|---|
