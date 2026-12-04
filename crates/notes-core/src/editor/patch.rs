@@ -13,6 +13,7 @@ pub(super) struct Patch {
     pub replacement: String,
     pub expected_visible: Option<String>,
     pub required_kind: Option<(u8, u64)>,
+    pub required_link_target: Option<String>,
     pub preserve_ancestors: bool,
     pub permit_new_protection: bool,
 }
@@ -25,6 +26,7 @@ impl Patch {
             replacement,
             expected_visible: None,
             required_kind: None,
+            required_link_target: None,
             preserve_ancestors: false,
             permit_new_protection: false,
         }
@@ -356,6 +358,9 @@ pub(super) fn rich_patch(
             },
             if checked { " ".into() } else { "x".into() },
         );
+        if projection.protected_ranges.iter().any(|range| intersects(patch.range, *range)) {
+            return Err(ErrorCode::ProtectedRange);
+        }
         patch.affected = node.source;
         patch.expected_visible = Some(visible.clone());
         patch.required_kind = Some((4, if checked { 1 } else { 2 }));
@@ -631,10 +636,26 @@ pub(super) fn rich_patch(
             if label.is_empty() || !safe_target(target) || label.contains(['\r', '\n']) {
                 return Err(ErrorCode::UnsupportedEdit);
             }
-            let range = enclosing(projection, raw, 13).map_or(raw, |node| node.source);
-            let mut patch = Patch::new(range, format!("[{}](<{}>)", literal(label), target));
+            let existing = enclosing(projection, raw, 13);
+            let range = existing.map_or(raw, |node| node.source);
+            let replace_visible = if let Some(node) = existing {
+                let mut bounds = projection.mapping.iter().filter_map(|entry| {
+                    if let super::SourceRepresentation::Source(span) = entry.representation
+                        && contains(node.source, span)
+                    {
+                        Some(entry.visible)
+                    } else { None }
+                });
+                let first = bounds.next().ok_or(ErrorCode::UnsupportedEdit)?;
+                let last = bounds.next_back().unwrap_or(first);
+                ByteRange { start: first.start, end: last.end }
+            } else { selected };
+            // Entity-looking characters in a destination must remain literal.
+            let encoded_target = target.replace('&', "&amp;");
+            let mut patch = Patch::new(range, format!("[{}](<{}>)", literal(label), encoded_target));
             patch.required_kind = Some((13, 0));
-            patch.expected_visible = Some(visible_replacement(visible, selected, label));
+            patch.required_link_target = Some(target.clone());
+            patch.expected_visible = Some(visible_replacement(visible, replace_visible, label));
             patch
         }
         EditOperation::RemoveLink => {
@@ -779,6 +800,14 @@ pub(super) fn verify(
             let key = kind_key(&node.kind);
             (key.0, key.1) == kind
                 && (intersects(node.source, affected_new) || contains(node.source, affected_new))
+        })
+    {
+        return Err(ErrorCode::UnsupportedEdit);
+    }
+    if let Some(target) = &patch.required_link_target
+        && !nodes(&new.blocks).any(|node| {
+            matches!(&node.kind, NodeKind::Link { target: actual } if actual == target)
+                && contains(node.source, affected_new)
         })
     {
         return Err(ErrorCode::UnsupportedEdit);
