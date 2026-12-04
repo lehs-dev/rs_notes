@@ -6,7 +6,7 @@ Planner-owned ledger, not an assignment. Revision 2 (PRV-001–011) approved by 
 - S01–S05 approved and [PR #1](https://github.com/lehs-dev/rs_notes/pull/1) merged at `ff73cd9d24722dc1ca3034030ee6c62cb4f9edd4`.
 - TD-001–012 and CF-001–007 approved; [PR #2](https://github.com/lehs-dev/rs_notes/pull/2) merged at `54d8bd06ea707fe581812da42f132c675a58c225`, verified by Planner.
 - CORE-000 Verified (documentation/decision only); G0 passed. All implementation gates and 51 AC-CF Not run.
-- Planning merge and explicit assignment required before CORE-001 Ready; exact execution base still unassigned.
+- CORE-001 merged and integrated CI verified. Human Orchestrator confirmed G1 closure and authorized CORE-002–014 under PD-012–018 (Core Fast Track). Historical native/SDK evidence is inherited, not newly executed. The final IR-001 reviewer disposition was not present in retrieved GitHub comments at CORE-002 intake; Human closure is the authorization source.
 
 ## Task status vocabulary
 
@@ -19,8 +19,8 @@ Implementation owner proposed Session 03; milestone Core Foundation (v0.1 plus s
 | ID | Title | Owner | Direct deps | Gate | Status | Branch |
 |---|---|---|---|---|---|---|
 | CORE-000 | Technical Baseline Resolution | 01/Human; 02 closure | PR #1 | G0 | Verified (documentation only) | `docs/core-000-contract-clarifications` |
-| CORE-001 | Workspace, Toolchain & CI | 03 (proposed) | CORE-000 | G1 | Blocked (planning merge / assignment) | `core/core-001-workspace-bootstrap` |
-| CORE-002 | Domain, Errors & Public API | 03 (proposed) | CORE-001 | G2 | Blocked (dependencies) | `core/core-002-domain-api` |
+| CORE-001 | Workspace, Toolchain & CI | 03 | CORE-000 | G1 | Verified (Human G1 closure; see evidence) | `core/core-001-workspace-bootstrap` |
+| CORE-002 | Domain, Errors & Public API | 03 | CORE-001 | G2 | PR Open | `core/core-002-domain-api` |
 | CORE-003 | Storage Primitives & Safety PoC | 03 (proposed) | CORE-002 | G3A | Blocked (dependencies) | `core/core-003-storage-primitives` |
 | CORE-004 | Library Format, Catalog & Recovery Journal | 03 (proposed) | CORE-003 | G3B | Blocked (dependencies) | `core/core-004-storage-journal` |
 | CORE-005 | Markdown Parsing & Derived Text | 03 (proposed) | CORE-002 | G4A | Blocked (dependencies) | `core/core-005-markdown` |
@@ -41,8 +41,8 @@ Base `ff73cd9d24722dc1ca3034030ee6c62cb4f9edd4`; PR #2 head `a530857ab7b548e91e4
 
 | Task | Primary AC-CF IDs (support in plan) | Planned ownership | Base / PR / merge / evidence | Blocker |
 |---|---|---|---|---|
-| CORE-001 | Task-specific and supporting criteria | Workspace/crate manifests, Cargo.lock, rust-toolchain.toml, .gitignore, minimal entrypoints and bootstrap tests, CI, DEVELOPMENT.md and README status. | Unassigned / none / none / Not run | BL-012 Planner/Human merge and assignment |
-| CORE-002 | AC-CF005-01, AC-CF006-01, AC-CF006-07 | core/src/domain/, api/, error.rs, lib.rs and shared clock/ID seams; contract tests. | Unassigned / none / none / Not run | CORE-001 not verified |
+| CORE-001 | Task-specific and supporting criteria | Workspace/crate manifests, Cargo.lock, rust-toolchain.toml, .gitignore, minimal entrypoints and bootstrap tests, CI, DEVELOPMENT.md and README status. | Base `3581ef565d14af3ee40c87885ddc92f3866934d7`; [PR #4](https://github.com/lehs-dev/rs_notes/pull/4), head `a263cc93aa8032bf3e48fceb54c06594c2a0de11`; merge `80e740fc712ae9d882e776f6dd183cb10ea58d26`; [integrated CI 6/6](https://github.com/lehs-dev/rs_notes/actions/runs/47438591113); historical local [evidence](https://github.com/lehs-dev/rs_notes/pull/4#issuecomment-7425086510), original head `ae0f96052101d6f228fa46518421429bc12f0f8b`; application input equivalence verified. | Human confirmed G1 closed; historical SDK command printed Cargo status but did not propagate outer shell status. |
+| CORE-002 | AC-CF005-01, AC-CF006-01, AC-CF006-07 | core/src/domain/, api/, error.rs, lib.rs and shared clock/ID seams; contract tests. | Base `80e740fc712ae9d882e776f6dd183cb10ea58d26`; [PR #5](https://github.com/lehs-dev/rs_notes/pull/5) opened; head and verification evidence recorded in PR discussion; CI and independent review pending. | None at intake |
 | CORE-003 | AC-CF001-02 | core/src/storage/ primitives; owned tests/fixtures. | Unassigned / none / none / Not run | CORE-002 not verified |
 | CORE-004 | AC-CF002-01, AC-CF002-07, AC-CF004-01, AC-CF004-03, AC-CF004-09, AC-CF006-02 | core/src/storage/ codecs/catalog/journal/recovery; ports/storage.rs; tests. | Unassigned / none / none / Not run | CORE-003 not verified |
 | CORE-005 | Task-specific and supporting criteria | core/src/markdown/ and owned fixtures. | Unassigned / none / none / Not run | CORE-002 not verified |
