@@ -231,8 +231,9 @@ impl Walk<'_> {
                 self.last_source_end = range.end;
                 SourceRepresentation::Source(range)
             }
-            Some(range) if range.start >= self.last_source_end
-                && escaped_literal_matches(&self.source[range.start..range.end], text) =>
+            Some(range)
+                if range.start >= self.last_source_end
+                    && escaped_literal_matches(&self.source[range.start..range.end], text) =>
             {
                 // A decoded escape sequence is an atomic mapped span. Consumers
                 // may edit its full span but must not guess interior raw offsets.
