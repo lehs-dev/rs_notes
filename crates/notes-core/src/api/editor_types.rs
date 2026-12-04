@@ -1,33 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Provisional editor types. No editor implementation or final freeze claim.
-use crate::domain::{DraftGeneration, ProjectionGeneration};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum EditorMode {
-    #[default]
-    Rich,
-    Source,
-}
+use crate::domain::{ByteRange, DraftGeneration, EditorMode, ProjectionGeneration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoordinateSpace {
     Source,
     Projected,
-}
-
-/// Half-open byte range. Validate against the correct UTF-8 snapshot before use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ByteRange {
-    pub start: usize,
-    pub end: usize,
-}
-
-impl ByteRange {
-    pub fn is_valid_for(self, text: &str) -> bool {
-        self.start <= self.end
-            && text.is_char_boundary(self.start)
-            && text.is_char_boundary(self.end)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,6 +10,8 @@ pub enum ValidationError {
     InvalidId,
     InvalidName,
     InvalidBody,
+    InvalidMetadata,
+    InvalidLocation,
     InvalidTimestamp,
     CounterExhausted,
     EntropyUnavailable,
@@ -50,7 +52,11 @@ pub struct Timestamp(DateTime<Utc>);
 impl Timestamp {
     /// Reads the system UTC clock. Tests can inject a private Clock implementation.
     pub fn now() -> Self {
-        SystemClock.now()
+        Self::now_with(&SystemClock)
+    }
+
+    pub(crate) fn now_with(clock: &dyn Clock) -> Self {
+        clock.now()
     }
 
     /// Canonical persistence representation, UTC with millisecond precision.
@@ -74,11 +80,11 @@ impl FromStr for Timestamp {
     }
 }
 
-trait Clock {
+pub(crate) trait Clock {
     fn now(&self) -> Timestamp;
 }
 
-struct SystemClock;
+pub(crate) struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> Timestamp {
@@ -135,7 +141,7 @@ pub fn validate_body(body: &str) -> Result<(), ValidationError> {
 /// Validate metadata text without changing it.
 pub fn validate_metadata_text(text: &str) -> Result<(), ValidationError> {
     if text.contains('\0') {
-        Err(ValidationError::InvalidBody)
+        Err(ValidationError::InvalidMetadata)
     } else {
         Ok(())
     }
@@ -194,4 +200,43 @@ pub enum Capability {
     GetRecoveryDraft,
     DiscardRecoveryDraft,
     Shutdown,
+}
+
+/// Mutually exclusive logical locations. Physical identity is version-bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NoteLocation {
+    Active(super::FolderId),
+    Trash,
+}
+
+impl NoteLocation {
+    pub const fn folder_id(self) -> Option<super::FolderId> {
+        match self {
+            Self::Active(folder) => Some(folder),
+            Self::Trash => None,
+        }
+    }
+}
+
+/// Stable editor-mode preference; projection and execution are provisional.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditorMode {
+    #[default]
+    Rich,
+    Source,
+}
+
+/// Half-open byte range. Validate against the correct UTF-8 snapshot before use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteRange {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl ByteRange {
+    pub fn is_valid_for(self, text: &str) -> bool {
+        self.start <= self.end
+            && text.is_char_boundary(self.start)
+            && text.is_char_boundary(self.end)
+    }
 }

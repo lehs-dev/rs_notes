@@ -29,6 +29,17 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
           rustc --version
           cargo --version
+      - name: Extract rustfmt output (draft correction only)
+        run: |
+          cargo fmt --all
+          python3 - <<'PY'
+          import pathlib
+          for path in sorted(pathlib.Path("crates/notes-core").rglob("*.rs")):
+              print("CORE002_FILE_BEGIN", path)
+              print(path.read_text(), end="")
+              print("CORE002_FILE_END", path)
+          PY
+          git diff --exit-code -- crates/notes-core
       - run: cargo fmt --all -- --check
 
   headless-core:

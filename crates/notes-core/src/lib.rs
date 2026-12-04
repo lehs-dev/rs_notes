@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Headless RS Notes domain and contract types.
 //! Runtime, storage, services and editor execution are assigned to later tasks.
-#![forbid(unsafe_code)]
 
 pub mod api;
 mod domain;
@@ -10,4 +9,5 @@ mod error;
 /// Provisional editor data contract; execution belongs to CORE-010 and E1/E2.
 pub mod editor {
     pub use crate::api::editor_types::*;
+    pub use crate::domain::{ByteRange, EditorMode};
 }

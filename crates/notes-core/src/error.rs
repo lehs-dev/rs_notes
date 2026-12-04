@@ -2,7 +2,8 @@
 //! Stable typed failure vocabulary. No note body, SQL or token values in diagnostics.
 
 use crate::domain::{
-    AttachmentId, FolderId, LibraryId, NoteId, OperationId, RecoveryId, ValidationError,
+    AttachmentId, FolderId, FolderVersion, LibraryId, NoteId, NoteVersion, OperationId, RecoveryId,
+    RecoveryVersion, ValidationError,
 };
 use std::{fmt, io, path::PathBuf};
 
@@ -66,17 +67,30 @@ pub enum RecoveryHint {
     None,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AffectedIdentity {
+    Library(LibraryId),
+    Note(NoteId),
+    Folder(FolderId),
+    Attachment(AttachmentId),
+    Recovery(RecoveryId),
+}
+
+/// Version evidence may be carried for diagnosis without exposing token bytes.
+#[derive(Clone, Debug)]
+pub enum VersionContext {
+    Note(NoteVersion),
+    Folder(FolderVersion),
+    Recovery(RecoveryVersion),
+}
+
 /// Typed affected identities; paths are user-facing only, never included in Debug.
 #[derive(Clone, Default)]
 pub struct ErrorContext {
-    pub library_id: Option<LibraryId>,
-    pub note_id: Option<NoteId>,
-    pub folder_id: Option<FolderId>,
-    pub attachment_id: Option<AttachmentId>,
-    pub recovery_id: Option<RecoveryId>,
+    pub affected: Vec<AffectedIdentity>,
     pub operation_id: Option<OperationId>,
-    pub expected_revision: Option<crate::domain::Revision>,
-    pub observed_revision: Option<crate::domain::Revision>,
+    pub expected_version: Option<Box<VersionContext>>,
+    pub observed_version: Option<Box<VersionContext>>,
     pub io_kind: Option<io::ErrorKind>,
     pub diagnostic_id: Option<u64>,
     /// Stable capability identifier, never user-supplied text.
@@ -140,6 +154,7 @@ impl From<ValidationError> for CoreError {
     fn from(value: ValidationError) -> Self {
         let code = match value {
             ValidationError::InvalidName => ErrorCode::InvalidName,
+            ValidationError::InvalidLocation => ErrorCode::WrongLocation,
             ValidationError::EntropyUnavailable | ValidationError::CounterExhausted => {
                 ErrorCode::InternalInvariant
             }

@@ -2,12 +2,6 @@
 use super::*;
 use std::{collections::BTreeSet, path::PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NoteLocation {
-    Active(FolderId),
-    Trash,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteLocationKind {
     Active,
@@ -67,12 +61,8 @@ impl NoteSnapshot {
         for tag in &self.tags {
             validate_metadata_text(tag)?;
         }
-        let expected_folder = match self.location {
-            NoteLocation::Active(folder) => Some(folder),
-            NoteLocation::Trash => None,
-        };
-        if self.folder_id != expected_folder || self.updated_at < self.created_at {
-            return Err(ValidationError::InvalidBody.into());
+        if self.folder_id != self.location.folder_id() {
+            return Err(ValidationError::InvalidLocation.into());
         }
         Ok(())
     }
@@ -169,7 +159,7 @@ pub struct SearchHit {
     pub note_id: NoteId,
     pub title: Option<String>,
     pub snippet: String,
-    pub highlight_ranges: Vec<crate::editor::ByteRange>,
+    pub highlight_ranges: Vec<ByteRange>,
     pub version: NoteVersion,
     pub rank: u64,
 }

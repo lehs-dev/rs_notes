@@ -4,11 +4,11 @@ use std::{fmt, str::FromStr};
 use uuid::Uuid;
 
 // Private entropy seam: errors are typed, and no insecure fallback is permitted.
-trait IdSource {
+pub(crate) trait IdSource {
     fn fill(&mut self, bytes: &mut [u8; 16]) -> Result<(), ValidationError>;
 }
 
-struct OsIdSource;
+pub(crate) struct OsIdSource;
 
 impl IdSource for OsIdSource {
     fn fill(&mut self, bytes: &mut [u8; 16]) -> Result<(), ValidationError> {
@@ -16,7 +16,7 @@ impl IdSource for OsIdSource {
     }
 }
 
-fn generate_uuid(source: &mut impl IdSource) -> Result<Uuid, ValidationError> {
+fn generate_uuid(source: &mut dyn IdSource) -> Result<Uuid, ValidationError> {
     let mut bytes = [0; 16];
     source.fill(&mut bytes)?;
     // RFC 9562 version 4 and RFC variant; uniqueness is checked at insertion.
@@ -34,7 +34,11 @@ macro_rules! id_type {
         impl $name {
             /// Generates an OS-random UUID v4. The owning store must reject collisions.
             pub fn generate() -> Result<Self, ValidationError> {
-                generate_uuid(&mut OsIdSource).map(Self)
+                Self::generate_with(&mut OsIdSource)
+            }
+
+            pub(crate) fn generate_with(source: &mut dyn IdSource) -> Result<Self, ValidationError> {
+                generate_uuid(source).map(Self)
             }
 
             /// Canonical UUID bytes, used for deterministic ordering.
@@ -57,7 +61,7 @@ macro_rules! id_type {
 
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.hyphenated().fmt(f)
+                fmt::Display::fmt(&self.0.hyphenated(), f)
             }
         }
     )+};
