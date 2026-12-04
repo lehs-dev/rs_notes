@@ -1,6 +1,6 @@
 # Coding standard
 
-S05 draft | Rust + GTK4/libadwaita | applies after approved merge. [Architecture](ARCHITECTURE.md) and [API](API_CONTRACT.md) govern dependency/ownership. Do not change shared contracts without review.
+S05 approved on 2026-12-05 (commit 9d2e2e3) | Rust + GTK4/libadwaita | applies after approved merge. [Architecture](ARCHITECTURE.md) and [API](API_CONTRACT.md) govern dependency/ownership. Do not change shared contracts without review.
 
 ## Rust
 - Rust edition/toolchain/MSRV selected and recorded during approved platform/bootstrap task; use stable compatible dependencies and checked-in Cargo.lock. Workspace metadata, edition and versions shared, one owner. Do not guess versions from examples.

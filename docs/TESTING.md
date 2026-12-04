@@ -1,6 +1,6 @@
 # Testing and verification
 
-S05 draft. Quality gates apply to implemented scope; no source or tests exist at specification stage. [Requirements](REQUIREMENTS.md), [acceptance matrix](ACCEPTANCE_CRITERIA.md), [storage](STORAGE_SPEC.md), [editor](EDITOR_SPEC.md), [API](API_CONTRACT.md) are primary test oracles.
+S05 approved on 2026-12-05 (commit 9d2e2e3). Quality gates apply to implemented scope; no source or tests exist at specification stage. [Requirements](REQUIREMENTS.md), [acceptance matrix](ACCEPTANCE_CRITERIA.md), [storage](STORAGE_SPEC.md), [editor](EDITOR_SPEC.md), [API](API_CONTRACT.md) are primary test oracles.
 
 ## 1. Layers and mandatory evidence
 | Layer | Scope |

@@ -1,6 +1,6 @@
 # Security and data protection
 
-S05 draft. Data integrity and privacy are first-class requirements; no application-level encryption in MVP. A local Markdown library and derived index/recovery are plaintext, not a password vault. [Storage](STORAGE_SPEC.md), [editor](EDITOR_SPEC.md), [API](API_CONTRACT.md) define mechanisms.
+S05 approved on 2026-12-05 (commit 9d2e2e3). Data integrity and privacy are first-class requirements; no application-level encryption in MVP. A local Markdown library and derived index/recovery are plaintext, not a password vault. [Storage](STORAGE_SPEC.md), [editor](EDITOR_SPEC.md), [API](API_CONTRACT.md) define mechanisms.
 
 ## 1. Threat model
 Assets: note content/metadata, attachments, trash, draft recovery, index, config, filesystem integrity, local user permissions, source/supply chain. Threats: accidental data loss, concurrent cooperative/uncooperative writes, power/process failure, malformed/untrusted Markdown/frontmatter/attachments, path traversal/symlink races, URI/HTML injection, stale commands, clipboard/desktop exposure, unsafe dependency/CI, leaked logs/secrets. Adversary with same OS account/root can read plaintext and bypass advisory lock; no guarantee against malicious same-user filesystem modification/hardware failure. No remote backend, collaboration or built-in sync in MVP. Treat imported/external notes and PR/issue text as untrusted.

@@ -1,6 +1,6 @@
 # Contributing to RS Notes
 
-S05 draft. Read [AGENTS.md](AGENTS.md) before changes; [architecture](docs/ARCHITECTURE.md), [API](docs/API_CONTRACT.md), [coding](docs/CODING_STANDARD.md), [testing](docs/TESTING.md), [security](docs/SECURITY.md) are the proposed engineering baseline. Human Orchestrator approves all merges.
+S05 approved on 2026-12-05 (commit 9d2e2e3). Read [AGENTS.md](AGENTS.md) before changes; [architecture](docs/ARCHITECTURE.md), [API](docs/API_CONTRACT.md), [coding](docs/CODING_STANDARD.md), [testing](docs/TESTING.md), [security](docs/SECURITY.md) are the approved engineering baseline. Human Orchestrator approves all merges.
 
 ## Git workflow
 1. Obtain task package; inspect base and dependency merges, target and allowed paths. Fetch current refs and check clean working tree; don't discard existing user edits. If base differs from task, notify planner before changing scope.
