@@ -48,7 +48,10 @@ pub(crate) struct DerivedText {
 }
 
 /// Source is borrowed unchanged; a projection never authorizes a write.
-#[allow(dead_code, reason = "Shared parser result consumed by CORE-010/006/007; exercised by CORE-005 fixtures")]
+#[allow(
+    dead_code,
+    reason = "Shared parser result consumed by CORE-010/006/007; exercised by CORE-005 fixtures"
+)]
 pub(crate) struct ParsedMarkdown<'a> {
     pub source: &'a str,
     pub derived: DerivedText,
@@ -303,7 +306,10 @@ impl Walk<'_> {
                 self.fail_mapping(SourceOnlyReason::SharedReference);
             }
         }
-        if protected && !inherited_protection && let Some(range) = span {
+        if protected
+            && !inherited_protection
+            && let Some(range) = span
+        {
             self.protected.push(range);
         }
         let opaque = inherited_protection || protected;
