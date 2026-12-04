@@ -358,7 +358,11 @@ pub(super) fn rich_patch(
             },
             if checked { " ".into() } else { "x".into() },
         );
-        if projection.protected_ranges.iter().any(|range| intersects(patch.range, *range)) {
+        if projection
+            .protected_ranges
+            .iter()
+            .any(|range| intersects(patch.range, *range))
+        {
             return Err(ErrorCode::ProtectedRange);
         }
         patch.affected = node.source;
@@ -644,15 +648,23 @@ pub(super) fn rich_patch(
                         && contains(node.source, span)
                     {
                         Some(entry.visible)
-                    } else { None }
+                    } else {
+                        None
+                    }
                 });
                 let first = bounds.next().ok_or(ErrorCode::UnsupportedEdit)?;
                 let last = bounds.next_back().unwrap_or(first);
-                ByteRange { start: first.start, end: last.end }
-            } else { selected };
+                ByteRange {
+                    start: first.start,
+                    end: last.end,
+                }
+            } else {
+                selected
+            };
             // Entity-looking characters in a destination must remain literal.
             let encoded_target = target.replace('&', "&amp;");
-            let mut patch = Patch::new(range, format!("[{}](<{}>)", literal(label), encoded_target));
+            let mut patch =
+                Patch::new(range, format!("[{}](<{}>)", literal(label), encoded_target));
             patch.required_kind = Some((13, 0));
             patch.required_link_target = Some(target.clone());
             patch.expected_visible = Some(visible_replacement(visible, replace_visible, label));

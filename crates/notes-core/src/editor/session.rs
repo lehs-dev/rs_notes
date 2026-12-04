@@ -341,7 +341,8 @@ impl EditorSession {
                     Some(new)
                 }
                 None if matches!(request.operation, EditOperation::PasteMarkdown { .. })
-                    && old.protected_ranges.is_empty() => {
+                    && old.protected_ranges.is_empty() =>
+                {
                     // Explicit Markdown paste may retain unsupported input in Source.
                     // With old protected nodes, a failed parse cannot establish
                     // that their interpretation survived; refuse and retain input.

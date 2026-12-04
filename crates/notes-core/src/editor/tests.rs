@@ -610,7 +610,12 @@ fn source_fallback_cannot_bypass_protected_semantics() {
     let mut session = rich(body);
     let before = session.snapshot();
     let paste = "[label][ref]\n\n[ref]: https://example.test\n";
-    let result = apply(&mut session, 0, 5, EditOperation::PasteMarkdown { text: paste.into() });
+    let result = apply(
+        &mut session,
+        0,
+        5,
+        EditOperation::PasteMarkdown { text: paste.into() },
+    );
     assert!(matches!(result, Err(error) if error.recovery_candidate.as_deref() == Some(paste)));
     assert_eq!(session.snapshot().body, body);
     assert_eq!(session.snapshot().generation, before.generation);
@@ -620,15 +625,26 @@ fn source_fallback_cannot_bypass_protected_semantics() {
 #[test]
 fn edit_existing_link_at_caret_replaces_whole_label_and_checks_target() {
     let mut session = rich("before [label](https://example.test) after");
-    let receipt = ok(apply(&mut session, 9, 9, EditOperation::SetLink {
-        label: "new".into(),
-        target: "https://example.test/?a=1&amp;b=2".into(),
-    }));
-    assert_eq!(receipt.snapshot.projection.as_ref().unwrap().visible_text, "before new after\n");
+    let receipt = ok(apply(
+        &mut session,
+        9,
+        9,
+        EditOperation::SetLink {
+            label: "new".into(),
+            target: "https://example.test/?a=1&amp;b=2".into(),
+        },
+    ));
+    assert_eq!(
+        receipt.snapshot.projection.as_ref().unwrap().visible_text,
+        "before new after\n"
+    );
     assert!(mapping::nodes(&receipt.snapshot.projection.unwrap().blocks).any(|node| {
         matches!(&node.kind, NodeKind::Link { target } if target == "https://example.test/?a=1&amp;b=2")
     }));
-    assert_eq!(ok(session.undo()).snapshot.body, "before [label](https://example.test) after");
+    assert_eq!(
+        ok(session.undo()).snapshot.body,
+        "before [label](https://example.test) after"
+    );
 }
 
 #[test]
@@ -641,9 +657,13 @@ fn projection_generation_rejects_stale_selection_after_mode_roundtrip() {
         expected_generation: selection.draft_generation,
         expected_projection: selection.projection_generation,
         selection,
-        operation: EditOperation::InsertText { text: "retained".into() },
+        operation: EditOperation::InsertText {
+            text: "retained".into(),
+        },
     });
-    assert!(matches!(result, Err(error) if error.code == ErrorCode::StaleProjection && error.recovery_candidate.as_deref() == Some("retained")));
+    assert!(
+        matches!(result, Err(error) if error.code == ErrorCode::StaleProjection && error.recovery_candidate.as_deref() == Some("retained"))
+    );
     assert_eq!(session.snapshot().body, "hello");
     assert!(!session.snapshot().can_undo);
 }
