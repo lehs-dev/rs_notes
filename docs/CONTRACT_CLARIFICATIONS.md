@@ -75,7 +75,7 @@ Human Orchestrator approved CF-001–007 and authorized a documentation-only PR 
 | AC-CF004-03 | Fault/crash stages leave prior durable or newly published complete snapshot on supported FS; uncertain publication not called durable. |
 | AC-CF004-04 | Recovery never automatically overwrites authoritative note. |
 | AC-CF004-05 | Snapshot failure visible, latest RAM draft retained; note save independently possible. |
-| AC-CF004-06 | Valid snapshot readable without active library when store available. |
+| AC-CF004-06 | Valid snapshot readable and exportable without active library when store and validated external destination are available; stale recovery version rejected, no fabricated runtime NoteVersion. |
 | AC-CF004-07 | No auto-age deletion of unresolved recovery. |
 | AC-CF004-08 | Continuous edits schedule recovery without indefinite debounce; no IME preedit. |
 | AC-CF004-09 | Private mode, stable lock and origin validation verified. |
