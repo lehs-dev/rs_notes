@@ -24,6 +24,10 @@ pub(crate) struct FileStamp {
 }
 
 impl FileStamp {
+    pub(super) fn is_private(&self) -> bool {
+        self.mode == (Mode::RUSR | Mode::WUSR)
+    }
+
     fn new(parent: &Dir, name: &Name, stat: &Stat, revision: Revision) -> Self {
         Self {
             parent: parent.identity(),
@@ -399,4 +403,25 @@ pub(crate) fn move_directory(
         Ok(moved)
     })();
     finish.map_err(uncertain)
+}
+
+/// Remove only a caller-identified regular file with exact observed stamp.
+/// Journal/recovery callers establish ownership and authorization first.
+pub(super) fn remove_verified(
+    dir: &Dir,
+    name: &Name,
+    expected: &FileStamp,
+) -> Result<(), CoreError> {
+    dir.mutable_name(name)?;
+    check_expected(dir, name, &WriteExpectation::Replace(expected.clone()))?;
+    fs::unlinkat(dir.fd(), name.as_os_str(), AtFlags::empty()).map_err(rename_error)?;
+    let result = (|| {
+        dir.sync()?;
+        dir.revalidate()?;
+        if dir.entry(name)?.is_some() {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
+        Ok(())
+    })();
+    result.map_err(uncertain)
 }

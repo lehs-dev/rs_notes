@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Private Linux storage primitives for CORE-003. No services, manifests,
-//! journal replay or portal authorization. All managed operations use
+//! Private Linux storage primitives and authoritative format codecs.
+//! No service or portal authorization. All managed operations use
 //! verified directory handles, not constructed absolute mutation paths.
 //! Ordinary rename is not external CAS; same-user hostile races and
 //! hardware failure are not prevented by these cooperative primitives.
 
 pub(crate) mod atomic;
+pub(crate) mod catalog;
+pub(crate) mod codec;
+pub(crate) mod export_guard;
+pub(crate) mod filesystem;
+pub(crate) mod journal;
 pub(crate) mod lock;
 pub(crate) mod paths;
+pub(crate) mod recovery;
+mod settings;
 
 use crate::error::{CoreError, Effect, ErrorCode, RecoveryHint};
 use rustix::io::Errno;

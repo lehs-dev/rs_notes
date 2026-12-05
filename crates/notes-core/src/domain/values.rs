@@ -34,6 +34,12 @@ impl Revision {
         Self(Sha256::digest(bytes).into())
     }
 
+    /// Decode a syntactically validated persisted SHA-256 digest. This
+    /// alone is never proof of current file identity or write authority.
+    pub(crate) const fn from_persisted_digest(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
