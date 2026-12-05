@@ -37,7 +37,10 @@ enum Pending {
     RecoveryRead(Box<RecoverySummary>),
     RecoverNote(Box<RecoveryDraft>),
     RecoveryDiscard,
-    InspectExport { source: Box<ExportDraftSource>, path: PathBuf },
+    InspectExport {
+        source: Box<ExportDraftSource>,
+        path: PathBuf,
+    },
     Export,
     Shutdown,
 }
@@ -135,7 +138,17 @@ impl Shell {
         let dirty = self.draft.as_ref().is_some_and(Draft::dirty);
         if self.failed && !dirty {
             self.exit_without_core = true;
-        } else if self.failed || self.draft.as_ref().is_some_and(|draft| matches!(draft.save_status(), SaveStatus::Conflict | SaveStatus::Uncertain | SaveStatus::Error(_) | SaveStatus::Recovered)) {
+        } else if self.failed
+            || self.draft.as_ref().is_some_and(|draft| {
+                matches!(
+                    draft.save_status(),
+                    SaveStatus::Conflict
+                        | SaveStatus::Uncertain
+                        | SaveStatus::Error(_)
+                        | SaveStatus::Recovered
+                )
+            })
+        {
             self.confirm_discard_ram(true);
         } else {
             self.queue(Action::Quit);
@@ -143,29 +156,48 @@ impl Shell {
     }
 
     fn confirm_discard_ram(&self, quit: bool) {
-        let Some(draft) = &self.draft else { return; };
+        let Some(draft) = &self.draft else {
+            return;
+        };
         if draft.has_flights() || self.preedit.get() {
-            self.tell(&tr("Wait for outstanding writes or IME composition before discarding."));
+            self.tell(&tr(
+                "Wait for outstanding writes or IME composition before discarding.",
+            ));
             return;
         }
         let selected = draft.live_snapshot();
         let weak = self.weak.clone();
-        confirm(&self.window, "Discard in-memory draft?", "Unsaved text may be lost. Existing recovery snapshots are kept. Copy or export first if needed.", "Discard", move || {
-            if let Some(shell) = weak.upgrade() {
-                let mut shell = shell.borrow_mut();
-                let still_selected = shell.draft.as_ref().is_some_and(|draft| {
-                    let current = draft.live_snapshot();
-                    !draft.has_flights() && current.session_id == selected.session_id && current.generation == selected.generation && current.body == selected.body
-                });
-                if !still_selected { shell.tell(&tr("Draft changed; confirm again.")); return; }
-                shell.draft = None;
-                shell.render();
-                if quit {
-                    if shell.failed { shell.exit_without_core = true; }
-                    else { shell.queue(Action::Quit); }
+        confirm(
+            &self.window,
+            "Discard in-memory draft?",
+            "Unsaved text may be lost. Existing recovery snapshots are kept. Copy or export first if needed.",
+            "Discard",
+            move || {
+                if let Some(shell) = weak.upgrade() {
+                    let mut shell = shell.borrow_mut();
+                    let still_selected = shell.draft.as_ref().is_some_and(|draft| {
+                        let current = draft.live_snapshot();
+                        !draft.has_flights()
+                            && current.session_id == selected.session_id
+                            && current.generation == selected.generation
+                            && current.body == selected.body
+                    });
+                    if !still_selected {
+                        shell.tell(&tr("Draft changed; confirm again."));
+                        return;
+                    }
+                    shell.draft = None;
+                    shell.render();
+                    if quit {
+                        if shell.failed {
+                            shell.exit_without_core = true;
+                        } else {
+                            shell.queue(Action::Quit);
+                        }
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     fn queue(&mut self, action: Action) {
@@ -254,9 +286,16 @@ impl Shell {
                 })
             }
             Action::Recover(draft) if self.can(Capability::GetNote) && self.writable() => {
-                self.scope().and_then(|scope| self.submit(scope, Command::GetNote {
-                    id: draft.summary.key.note_id, location: NoteLocationKind::Active,
-                }, Pending::RecoverNote(draft.clone())))
+                self.scope().and_then(|scope| {
+                    self.submit(
+                        scope,
+                        Command::GetNote {
+                            id: draft.summary.key.note_id,
+                            location: NoteLocationKind::Active,
+                        },
+                        Pending::RecoverNote(draft.clone()),
+                    )
+                })
             }
             Action::Quit if self.can(Capability::Shutdown) => {
                 self.submit(RequestScope::App, Command::Shutdown, Pending::Shutdown)
@@ -296,8 +335,13 @@ impl Shell {
         let buffer = self.text.buffer();
         buffer.set_text(&body);
         self.rendering.set(false);
-        self.input_blocked = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).as_str() != body;
-        if self.input_blocked { self.tell(&tr("Source projection mismatch; canonical draft retained.")); }
+        self.input_blocked = buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), true)
+            .as_str()
+            != body;
+        if self.input_blocked {
+            self.tell(&tr("Source projection mismatch; canonical draft retained."));
+        }
     }
 
     fn refresh(&mut self) {
@@ -341,77 +385,184 @@ impl Shell {
 
     fn request_recovery_list(&mut self, present: bool) {
         if self.can(Capability::ListRecoveryDrafts) {
-            self.submit(RequestScope::App, Command::ListRecoveryDrafts, Pending::RecoveryList(present));
+            self.submit(
+                RequestScope::App,
+                Command::ListRecoveryDrafts,
+                Pending::RecoveryList(present),
+            );
         }
     }
 
     fn read_recovery(&mut self, index: usize) {
-        let Some(summary) = self.recovery_entries.get(index).cloned() else { return; };
-        if !self.can(Capability::GetRecoveryDraft) { return; }
+        let Some(summary) = self.recovery_entries.get(index).cloned() else {
+            return;
+        };
+        if !self.can(Capability::GetRecoveryDraft) {
+            return;
+        }
         self.selected_recovery = None;
         self.recovery_view.display(None);
-        self.latest_recovery_read = self.submit(RequestScope::App, Command::GetRecoveryDraft {
-            key: summary.key, expected: summary.version.clone(),
-        }, Pending::RecoveryRead(Box::new(summary)));
+        self.latest_recovery_read = self.submit(
+            RequestScope::App,
+            Command::GetRecoveryDraft {
+                key: summary.key,
+                expected: summary.version.clone(),
+            },
+            Pending::RecoveryRead(Box::new(summary)),
+        );
     }
 
     fn confirm_discard_snapshot(&self) {
-        let Some(draft) = &self.selected_recovery else { return; };
-        if !self.can(Capability::DiscardRecoveryDraft) { return; }
+        let Some(draft) = &self.selected_recovery else {
+            return;
+        };
+        if !self.can(Capability::DiscardRecoveryDraft) {
+            return;
+        }
         let summary = draft.summary.clone();
         let weak = self.weak.clone();
-        confirm(&self.recovery_view.window, "Discard recovery snapshot?", "Only this exact recovery stream and generation will be removed. This cannot be undone.", "Discard", move || {
-            if let Some(shell) = weak.upgrade() {
-                let mut shell = shell.borrow_mut();
-                if shell.can(Capability::DiscardRecoveryDraft) {
-                    shell.submit(RequestScope::App, Command::DiscardRecoveryDraft { key: summary.key, expected: summary.version, expected_generation: summary.generation }, Pending::RecoveryDiscard);
+        confirm(
+            &self.recovery_view.window,
+            "Discard recovery snapshot?",
+            "Only this exact recovery stream and generation will be removed. This cannot be undone.",
+            "Discard",
+            move || {
+                if let Some(shell) = weak.upgrade() {
+                    let mut shell = shell.borrow_mut();
+                    if shell.can(Capability::DiscardRecoveryDraft) {
+                        shell.submit(
+                            RequestScope::App,
+                            Command::DiscardRecoveryDraft {
+                                key: summary.key,
+                                expected: summary.version,
+                                expected_generation: summary.generation,
+                            },
+                            Pending::RecoveryDiscard,
+                        );
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     fn choose_export(&self, source: ExportDraftSource, recovery: bool) {
-        if !self.can(Capability::InspectExportDestination) || !self.can(Capability::ExportDraft) { return; }
+        if !self.can(Capability::InspectExportDestination) || !self.can(Capability::ExportDraft) {
+            return;
+        }
         let weak = self.weak.clone();
-        let parent: gtk::Window = if recovery { self.recovery_view.window.clone() } else { self.window.clone().upcast() };
-        gtk::FileDialog::builder().title(tr("Export Markdown draft")).initial_name("draft.md").build().save(Some(&parent), None::<&gtk::gio::Cancellable>, move |result| {
-            if let (Some(shell), Ok(file)) = (weak.upgrade(), result) {
-                let mut shell = shell.borrow_mut();
-                if !shell.can(Capability::ExportDraft) { return; }
-                if let Some(path) = file.path() {
-                    shell.submit(RequestScope::App, Command::InspectExportDestination { path: path.clone() }, Pending::InspectExport { source: Box::new(source), path });
-                } else { shell.tell(&tr("This location has no supported native path.")); }
-            }
-        });
+        let parent: gtk::Window = if recovery {
+            self.recovery_view.window.clone()
+        } else {
+            self.window.clone().upcast()
+        };
+        gtk::FileDialog::builder()
+            .title(tr("Export Markdown draft"))
+            .initial_name("draft.md")
+            .build()
+            .save(
+                Some(&parent),
+                None::<&gtk::gio::Cancellable>,
+                move |result| {
+                    if let (Some(shell), Ok(file)) = (weak.upgrade(), result) {
+                        let mut shell = shell.borrow_mut();
+                        if !shell.can(Capability::ExportDraft) {
+                            return;
+                        }
+                        if let Some(path) = file.path() {
+                            shell.submit(
+                                RequestScope::App,
+                                Command::InspectExportDestination { path: path.clone() },
+                                Pending::InspectExport {
+                                    source: Box::new(source),
+                                    path,
+                                },
+                            );
+                        } else {
+                            shell.tell(&tr("This location has no supported native path."));
+                        }
+                    }
+                },
+            );
     }
 
-    fn export_checked(&mut self, source: ExportDraftSource, path: PathBuf, observed: ExportDestination) {
-        if !self.can(Capability::ExportDraft) { return; }
+    fn export_checked(
+        &mut self,
+        source: ExportDraftSource,
+        path: PathBuf,
+        observed: ExportDestination,
+    ) {
+        if !self.can(Capability::ExportDraft) {
+            return;
+        }
         if !observed.exists {
-            self.submit(RequestScope::App, Command::ExportDraft { source, destination: path, overwrite: ExportPolicy::NoReplace }, Pending::Export);
+            self.submit(
+                RequestScope::App,
+                Command::ExportDraft {
+                    source,
+                    destination: path,
+                    overwrite: ExportPolicy::NoReplace,
+                },
+                Pending::Export,
+            );
         } else if let Some(token) = observed.overwrite_token {
             let weak = self.weak.clone();
-            let parent: gtk::Window = if self.recovery_view.window.is_visible() { self.recovery_view.window.clone() } else { self.window.clone().upcast() };
-            confirm(&parent, "Replace existing file?", "Core will recheck the exact destination before replacing it. A changed destination requires a new confirmation.", "Replace", move || {
-                if let Some(shell) = weak.upgrade() {
-                    let mut shell = shell.borrow_mut();
-                    if shell.can(Capability::ExportDraft) {
-                        shell.submit(RequestScope::App, Command::ExportDraft { source, destination: path, overwrite: ExportPolicy::ConfirmedOverwrite(token) }, Pending::Export);
+            let parent: gtk::Window = if self.recovery_view.window.is_visible() {
+                self.recovery_view.window.clone()
+            } else {
+                self.window.clone().upcast()
+            };
+            confirm(
+                &parent,
+                "Replace existing file?",
+                "Core will recheck the exact destination before replacing it. A changed destination requires a new confirmation.",
+                "Replace",
+                move || {
+                    if let Some(shell) = weak.upgrade() {
+                        let mut shell = shell.borrow_mut();
+                        if shell.can(Capability::ExportDraft) {
+                            shell.submit(
+                                RequestScope::App,
+                                Command::ExportDraft {
+                                    source,
+                                    destination: path,
+                                    overwrite: ExportPolicy::ConfirmedOverwrite(token),
+                                },
+                                Pending::Export,
+                            );
+                        }
                     }
-                }
-            });
-        } else { self.tell(&tr("Destination could not be safely confirmed.")); }
+                },
+            );
+        } else {
+            self.tell(&tr("Destination could not be safely confirmed."));
+        }
     }
 
     fn update_recovery_controls(&self) {
         let selected = self.selected_recovery.as_ref();
         self.recovery_view.copy.set_sensitive(selected.is_some());
-        self.recovery_view.export.set_sensitive(selected.is_some() && self.can(Capability::ExportDraft) && self.can(Capability::InspectExportDestination));
-        self.recovery_view.discard.set_sensitive(selected.is_some() && self.can(Capability::DiscardRecoveryDraft));
-        self.recovery_view.save_new.set_sensitive(selected.is_some() && self.writable() && self.can(Capability::CreateNote));
-        self.recovery_view.open_draft.set_sensitive(self.writable() && self.can(Capability::GetNote) && selected.is_some_and(|draft| {
-            draft.summary.origin_status == RecoveryOriginStatus::Matching && self.library.as_ref().is_some_and(|library| library.id == draft.summary.key.library_id)
-        }));
+        self.recovery_view.export.set_sensitive(
+            selected.is_some()
+                && self.can(Capability::ExportDraft)
+                && self.can(Capability::InspectExportDestination),
+        );
+        self.recovery_view
+            .discard
+            .set_sensitive(selected.is_some() && self.can(Capability::DiscardRecoveryDraft));
+        self.recovery_view.save_new.set_sensitive(
+            selected.is_some() && self.writable() && self.can(Capability::CreateNote),
+        );
+        self.recovery_view.open_draft.set_sensitive(
+            self.writable()
+                && self.can(Capability::GetNote)
+                && selected.is_some_and(|draft| {
+                    draft.summary.origin_status == RecoveryOriginStatus::Matching
+                        && self
+                            .library
+                            .as_ref()
+                            .is_some_and(|library| library.id == draft.summary.key.library_id)
+                }),
+        );
     }
 
     fn complete(&mut self, completion: Completion) {
@@ -439,7 +590,11 @@ impl Shell {
         {
             return;
         }
-        if matches!(&kind, Pending::RecoveryRead(_)) && self.latest_recovery_read != Some(completion.id) { return; }
+        if matches!(&kind, Pending::RecoveryRead(_))
+            && self.latest_recovery_read != Some(completion.id)
+        {
+            return;
+        }
         let reply = match completion.outcome {
             Ok(reply) => reply,
             Err(error) => {
@@ -449,7 +604,9 @@ impl Shell {
                 }
                 let message = format!("{}: {:?}", tr("Core operation failed"), error.code);
                 self.tell(&message);
-                if self.recovery_view.window.is_visible() { self.recovery_view.tell(&message); }
+                if self.recovery_view.window.is_visible() {
+                    self.recovery_view.tell(&message);
+                }
                 return;
             }
         };
@@ -464,7 +621,11 @@ impl Shell {
                 }
             }
             (Pending::Settings, Reply::Settings(settings)) => {
-                adw::StyleManager::default().set_color_scheme(match settings.theme { Theme::System => adw::ColorScheme::Default, Theme::Light => adw::ColorScheme::ForceLight, Theme::Dark => adw::ColorScheme::ForceDark });
+                adw::StyleManager::default().set_color_scheme(match settings.theme {
+                    Theme::System => adw::ColorScheme::Default,
+                    Theme::Light => adw::ColorScheme::ForceLight,
+                    Theme::Dark => adw::ColorScheme::ForceDark,
+                });
                 if let Some(path) = settings.active_library_path {
                     self.queue(Action::Open(path, OpenMode::Existing));
                 }
@@ -490,17 +651,23 @@ impl Shell {
                 self.selected_recovery = None;
                 self.recovery_view.show_entries(&entries, issues.len());
                 self.recovery_entries = entries;
-                if present && (!self.recovery_entries.is_empty() || !issues.is_empty()) { self.recovery_view.window.present(); }
+                if present && (!self.recovery_entries.is_empty() || !issues.is_empty()) {
+                    self.recovery_view.window.present();
+                }
             }
-            (Pending::RecoveryRead(expected), Reply::RecoveryDraft(draft)) if draft.summary.key == expected.key
-                && draft.summary.version == expected.version && draft.summary.generation == expected.generation
-                && Revision::of_bytes(draft.body.as_bytes()) == draft.body_sha256 =>
+            (Pending::RecoveryRead(expected), Reply::RecoveryDraft(draft))
+                if draft.summary.key == expected.key
+                    && draft.summary.version == expected.version
+                    && draft.summary.generation == expected.generation
+                    && Revision::of_bytes(draft.body.as_bytes()) == draft.body_sha256 =>
             {
                 self.recovery_view.display(Some(&draft));
                 self.selected_recovery = Some(draft);
             }
             (Pending::RecoverNote(recovered), Reply::Note(note)) => {
-                let Some(library) = &self.library else { return; };
+                let Some(library) = &self.library else {
+                    return;
+                };
                 let result = Draft::open(library.id, library.epoch, note).and_then(|mut draft| {
                     draft.recover(&recovered, Instant::now())?;
                     Ok(draft)
@@ -515,7 +682,9 @@ impl Shell {
                 self.recovery_view.display(None);
                 self.request_recovery_list(false);
             }
-            (Pending::InspectExport { source, path }, Reply::ExportDestination(observed)) => self.export_checked(*source, path, observed),
+            (Pending::InspectExport { source, path }, Reply::ExportDestination(observed)) => {
+                self.export_checked(*source, path, observed)
+            }
             (Pending::Export, Reply::Exported(_)) => {
                 self.tell(&tr("Draft exported."));
                 self.recovery_view.tell(&tr("Draft exported."));
@@ -553,7 +722,9 @@ impl Shell {
                         && event.epoch == self.library.as_ref().map(|library| library.epoch)
                     {
                         match event.kind {
-                            notes_core::api::EventKind::CatalogChanged { .. } => self.refresh_list = true,
+                            notes_core::api::EventKind::CatalogChanged { .. } => {
+                                self.refresh_list = true
+                            }
                             notes_core::api::EventKind::IndexChanged(status) => {
                                 if let Some(library) = &mut self.library {
                                     library.index_status = status;
@@ -595,8 +766,12 @@ impl Shell {
     }
 
     fn can_edit(&self) -> bool {
-        !self.input_blocked && self.transition.is_none() && self.transition_id.is_none()
-            && self.writable() && self.can(Capability::SaveBody) && self.draft.is_some()
+        !self.input_blocked
+            && self.transition.is_none()
+            && self.transition_id.is_none()
+            && self.writable()
+            && self.can(Capability::SaveBody)
+            && self.draft.is_some()
     }
 
     fn update_controls(&self) {
@@ -617,7 +792,11 @@ impl Shell {
         self.recover
             .set_sensitive(self.can(Capability::ListRecoveryDrafts));
         self.copy.set_sensitive(self.draft.is_some());
-        self.export.set_sensitive(self.draft.is_some() && self.can(Capability::ExportDraft) && self.can(Capability::InspectExportDestination));
+        self.export.set_sensitive(
+            self.draft.is_some()
+                && self.can(Capability::ExportDraft)
+                && self.can(Capability::InspectExportDestination),
+        );
         self.update_recovery_controls();
         let save = match self.draft.as_ref().map(Draft::save_status) {
             None => tr("No note selected"),
@@ -651,7 +830,9 @@ impl Shell {
     }
 
     fn tick(&mut self) -> bool {
-        if self.exit_without_core { return false; }
+        if self.exit_without_core {
+            return false;
+        }
         for notice in self.bridge.poll() {
             if !self.on_notice(notice) {
                 return false;
@@ -666,7 +847,20 @@ impl Shell {
                 });
             }
             self.advance();
-            if self.transition.is_none() && self.draft.as_ref().is_none_or(|draft| draft.ready_to_leave() || matches!(draft.save_status(), SaveStatus::Error(_) | SaveStatus::Conflict | SaveStatus::Uncertain | SaveStatus::Recovered)) { self.force_save = false; }
+            if self.transition.is_none()
+                && self.draft.as_ref().is_none_or(|draft| {
+                    draft.ready_to_leave()
+                        || matches!(
+                            draft.save_status(),
+                            SaveStatus::Error(_)
+                                | SaveStatus::Conflict
+                                | SaveStatus::Uncertain
+                                | SaveStatus::Recovered
+                        )
+                })
+            {
+                self.force_save = false;
+            }
             self.refresh();
         }
         self.update_controls();
@@ -674,15 +868,31 @@ impl Shell {
     }
 }
 
-fn confirm(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str, accept: &str, callback: impl FnOnce() + 'static) {
-    let dialog = adw::AlertDialog::builder().heading(tr(heading)).body(tr(body))
-        .close_response("cancel").default_response("cancel").build();
+fn confirm(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    body: &str,
+    accept: &str,
+    callback: impl FnOnce() + 'static,
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(tr(heading))
+        .body(tr(body))
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
     dialog.add_response("cancel", &tr("Cancel"));
     dialog.add_response("confirm", &tr(accept));
     dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
-    dialog.choose(Some(parent), None::<&gtk::gio::Cancellable>, move |response| {
-        if response.as_str() == "confirm" { callback(); }
-    });
+    dialog.choose(
+        Some(parent),
+        None::<&gtk::gio::Cancellable>,
+        move |response| {
+            if response.as_str() == "confirm" {
+                callback();
+            }
+        },
+    );
 }
 
 fn choose(shell: &Rc<RefCell<Shell>>, mode: OpenMode) {
@@ -719,7 +929,9 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             let Ok(mut shell) = shell.try_borrow_mut() else {
                 return false;
             };
-            if !shell.can_edit() { return false; }
+            if !shell.can_edit() {
+                return false;
+            }
             let displayed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
             let offset = iter.offset();
             let result = shell.draft.as_mut().is_some_and(|draft| {
@@ -746,7 +958,9 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             let Ok(mut shell) = shell.try_borrow_mut() else {
                 return false;
             };
-            if !shell.can_edit() { return false; }
+            if !shell.can_edit() {
+                return false;
+            }
             let displayed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
             let result = shell.draft.as_mut().is_some_and(|draft| {
                 draft
@@ -765,14 +979,20 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
     let weak = Rc::downgrade(shell);
     let rendering = shell.borrow().rendering.clone();
     buffer.connect_changed(move |buffer| {
-        if rendering.get() { return; }
+        if rendering.get() {
+            return;
+        }
         if let Some(shell) = weak.upgrade()
             && let Ok(mut shell) = shell.try_borrow_mut()
+            && shell.draft.as_ref().is_some_and(|draft| {
+                draft.body()
+                    != buffer
+                        .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                        .as_str()
+            })
         {
-            if shell.draft.as_ref().is_some_and(|draft| draft.body() != buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).as_str()) {
-                shell.input_blocked = true;
-                shell.tell(&tr("Source projection mismatch; canonical draft retained."));
-            }
+            shell.input_blocked = true;
+            shell.tell(&tr("Source projection mismatch; canonical draft retained."));
         }
     });
     let preedit = shell.borrow().preedit.clone();
@@ -856,43 +1076,45 @@ pub(crate) fn present(app: &adw::Application) {
         }
     };
     let recovery_view = RecoveryView::new(&window);
-    let shell = Rc::new_cyclic(|weak| RefCell::new(Shell {
-        weak: weak.clone(),
-        window: window.clone(),
-        list: list.clone(),
-        text: text.clone(),
-        status,
-        recovery_status,
-        message,
-        new_note: new_note.clone(),
-        save_now: save_now.clone(),
-        open: open.clone(),
-        create_library: create_library.clone(),
-        recover: recover.clone(),
-        copy: copy.clone(),
-        export: export.clone(),
-        recovery_view,
-        recovery_entries: Vec::new(),
-        selected_recovery: None,
-        latest_recovery_read: None,
-        bridge,
-        capabilities: CapabilitySet::default(),
-        library: None,
-        rows: Vec::new(),
-        draft: None,
-        pending: HashMap::new(),
-        transition: None,
-        transition_id: None,
-        latest_list: None,
-        refresh_list: false,
-        force_save: false,
-        failed: false,
-        closing: false,
-        exit_without_core: false,
-        input_blocked: false,
-        rendering: Rc::new(Cell::new(false)),
-        preedit: Rc::new(Cell::new(false)),
-    }));
+    let shell = Rc::new_cyclic(|weak| {
+        RefCell::new(Shell {
+            weak: weak.clone(),
+            window: window.clone(),
+            list: list.clone(),
+            text: text.clone(),
+            status,
+            recovery_status,
+            message,
+            new_note: new_note.clone(),
+            save_now: save_now.clone(),
+            open: open.clone(),
+            create_library: create_library.clone(),
+            recover: recover.clone(),
+            copy: copy.clone(),
+            export: export.clone(),
+            recovery_view,
+            recovery_entries: Vec::new(),
+            selected_recovery: None,
+            latest_recovery_read: None,
+            bridge,
+            capabilities: CapabilitySet::default(),
+            library: None,
+            rows: Vec::new(),
+            draft: None,
+            pending: HashMap::new(),
+            transition: None,
+            transition_id: None,
+            latest_list: None,
+            refresh_list: false,
+            force_save: false,
+            failed: false,
+            closing: false,
+            exit_without_core: false,
+            input_blocked: false,
+            rendering: Rc::new(Cell::new(false)),
+            preedit: Rc::new(Cell::new(false)),
+        })
+    });
     let weak = Rc::downgrade(&shell);
     open.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
@@ -942,59 +1164,99 @@ pub(crate) fn present(app: &adw::Application) {
     export.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
             let shell = shell.borrow();
-            if let Some(draft) = &shell.draft { shell.choose_export(ExportDraftSource::Live(draft.live_snapshot()), false); }
+            if let Some(draft) = &shell.draft {
+                shell.choose_export(ExportDraftSource::Live(draft.live_snapshot()), false);
+            }
         }
     });
     let weak = Rc::downgrade(&shell);
     discard_ram.connect_clicked(move |_| {
-        if let Some(shell) = weak.upgrade() { shell.borrow().confirm_discard_ram(false); }
-    });
-    let weak = Rc::downgrade(&shell);
-    shell.borrow().recovery_view.list.connect_row_activated(move |_, row| {
-        if let Some(shell) = weak.upgrade() && let Ok(index) = usize::try_from(row.index()) {
-            shell.borrow_mut().read_recovery(index);
+        if let Some(shell) = weak.upgrade() {
+            shell.borrow().confirm_discard_ram(false);
         }
     });
+    let weak = Rc::downgrade(&shell);
+    shell
+        .borrow()
+        .recovery_view
+        .list
+        .connect_row_activated(move |_, row| {
+            if let Some(shell) = weak.upgrade()
+                && let Ok(index) = usize::try_from(row.index())
+            {
+                shell.borrow_mut().read_recovery(index);
+            }
+        });
     let weak = Rc::downgrade(&shell);
     shell.borrow().recovery_view.copy.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
             let shell = shell.borrow();
-            if let Some(draft) = &shell.selected_recovery { shell.recovery_view.window.clipboard().set_text(&draft.body); }
-        }
-    });
-    let weak = Rc::downgrade(&shell);
-    shell.borrow().recovery_view.export.connect_clicked(move |_| {
-        if let Some(shell) = weak.upgrade() {
-            let shell = shell.borrow();
             if let Some(draft) = &shell.selected_recovery {
-                shell.choose_export(ExportDraftSource::Recovery { key: draft.summary.key, expected: draft.summary.version.clone() }, true);
+                shell.recovery_view.window.clipboard().set_text(&draft.body);
             }
         }
     });
     let weak = Rc::downgrade(&shell);
-    shell.borrow().recovery_view.discard.connect_clicked(move |_| {
-        if let Some(shell) = weak.upgrade() { shell.borrow().confirm_discard_snapshot(); }
-    });
-    let weak = Rc::downgrade(&shell);
-    shell.borrow().recovery_view.save_new.connect_clicked(move |_| {
-        if let Some(shell) = weak.upgrade() {
-            let mut shell = shell.borrow_mut();
-            if let Some(body) = shell.selected_recovery.as_ref().map(|draft| draft.body.clone()) {
-                shell.recovery_view.window.hide();
-                shell.queue(Action::Create(body));
+    shell
+        .borrow()
+        .recovery_view
+        .export
+        .connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                let shell = shell.borrow();
+                if let Some(draft) = &shell.selected_recovery {
+                    shell.choose_export(
+                        ExportDraftSource::Recovery {
+                            key: draft.summary.key,
+                            expected: draft.summary.version.clone(),
+                        },
+                        true,
+                    );
+                }
             }
-        }
-    });
+        });
     let weak = Rc::downgrade(&shell);
-    shell.borrow().recovery_view.open_draft.connect_clicked(move |_| {
-        if let Some(shell) = weak.upgrade() {
-            let mut shell = shell.borrow_mut();
-            if let Some(draft) = shell.selected_recovery.clone() {
-                shell.recovery_view.window.hide();
-                shell.queue(Action::Recover(Box::new(draft)));
+    shell
+        .borrow()
+        .recovery_view
+        .discard
+        .connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.borrow().confirm_discard_snapshot();
             }
-        }
-    });
+        });
+    let weak = Rc::downgrade(&shell);
+    shell
+        .borrow()
+        .recovery_view
+        .save_new
+        .connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                let mut shell = shell.borrow_mut();
+                if let Some(body) = shell
+                    .selected_recovery
+                    .as_ref()
+                    .map(|draft| draft.body.clone())
+                {
+                    shell.recovery_view.window.set_visible(false);
+                    shell.queue(Action::Create(body));
+                }
+            }
+        });
+    let weak = Rc::downgrade(&shell);
+    shell
+        .borrow()
+        .recovery_view
+        .open_draft
+        .connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                let mut shell = shell.borrow_mut();
+                if let Some(draft) = shell.selected_recovery.clone() {
+                    shell.recovery_view.window.set_visible(false);
+                    shell.queue(Action::Recover(Box::new(draft)));
+                }
+            }
+        });
     let weak = Rc::downgrade(&shell);
     list.connect_row_activated(move |_, row| {
         if let Some(shell) = weak.upgrade() {
@@ -1035,7 +1297,7 @@ pub(crate) fn present(app: &adw::Application) {
         } else {
             allow_close.set(true);
             let shell = shell.borrow();
-            shell.recovery_view.window.hide();
+            shell.recovery_view.window.set_visible(false);
             let window = shell.window.clone();
             drop(shell);
             window.close();

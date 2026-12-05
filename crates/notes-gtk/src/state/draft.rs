@@ -170,7 +170,11 @@ impl Draft {
     /// Explicit recovery loads a fresh session against the current
     /// authoritative base. Opening a historical snapshot is NOT consent
     /// to overwrite the note; Save / retry is required to lift this hold.
-    pub(crate) fn recover(&mut self, recovered: &RecoveryDraft, now: Instant) -> Result<(), ErrorCode> {
+    pub(crate) fn recover(
+        &mut self,
+        recovered: &RecoveryDraft,
+        now: Instant,
+    ) -> Result<(), ErrorCode> {
         let summary = &recovered.summary;
         if summary.origin_status != RecoveryOriginStatus::Matching
             || summary.key.library_id != self.library
@@ -345,7 +349,11 @@ impl Draft {
                 Err(_) => self.recovery_error = Some(ErrorCode::WorkerUnavailable),
             }
         }
-        if !self.recovery_hold && self.save.is_none() && self.save_error.is_none() && self.schedule.save_due(now, force) {
+        if !self.recovery_hold
+            && self.save.is_none()
+            && self.save_error.is_none()
+            && self.schedule.save_due(now, force)
+        {
             let request = SaveBodyRequest {
                 id: self.note,
                 expected: self.base.clone(),
