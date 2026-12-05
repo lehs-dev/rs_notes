@@ -15,7 +15,7 @@ use crate::{
         storage::{ExportAuthorization, StoragePort},
     },
 };
-use std::{collections::HashMap, path::Path};
+use std::{collections::{HashMap, HashSet}, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct StreamKey {
@@ -48,6 +48,7 @@ struct Stream {
 #[derive(Default)]
 pub(crate) struct RecoveryStreams {
     streams: HashMap<StreamKey, Stream>,
+    discarded: HashSet<(LibraryId, NoteId, EditorSessionId)>,
 }
 
 fn conflict() -> CoreError {
@@ -67,7 +68,10 @@ impl RecoveryStreams {
         draft: &DraftSnapshot,
         requested: Option<RecoveryId>,
     ) -> Result<RecoverySummary, CoreError> {
-        if binding.library != draft.library_id {
+        if binding.library != draft.library_id
+            || draft.expected.location().folder_id().is_none()
+            || self.discarded.contains(&(draft.library_id, draft.note_id, draft.session_id))
+        {
             return Err(conflict());
         }
         validate_body(&draft.body)?;
@@ -120,6 +124,9 @@ impl RecoveryStreams {
         binding: IndexBinding,
         request: &SaveBodyRequest,
     ) -> Result<(), CoreError> {
+        if self.discarded.contains(&(binding.library, request.id, request.session_id)) {
+            return Err(conflict());
+        }
         let key = StreamKey::new(binding, request.id, request.session_id);
         let body = Revision::of_bytes(request.body.as_bytes());
         let Some(stream) = self.streams.get(&key) else {
@@ -175,7 +182,13 @@ impl RecoveryStreams {
         generation: DraftGeneration,
     ) -> Result<(), CoreError> {
         // The version commits the stored origin, even with no active library.
-        storage.discard_recovery(key, expected, generation)?;
+        let result = storage.discard_recovery(key, expected, generation);
+        if result.as_ref().is_err_and(|error| error.effect == Effect::NoChange) {
+            return result;
+        }
+        // Also fence uncertain deletion: never recreate a possibly removed
+        // stream. A fresh editing session must have a fresh session ID.
+        self.discarded.insert((key.library_id, key.note_id, key.session_id));
         for (binding, stream) in &mut self.streams {
             if binding.library == key.library_id
                 && binding.note == key.note_id
@@ -187,7 +200,7 @@ impl RecoveryStreams {
                 stream.snapshot_body = None;
             }
         }
-        Ok(())
+        result
     }
 }
 

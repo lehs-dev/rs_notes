@@ -6,10 +6,10 @@
 use crate::{
     api::{
         AffectedIdentity, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning,
-        Effect, ErrorCode, ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion,
+        Effect, ErrorCode, ExportDraftSource, ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion,
         ImportItem, ImportReport, IndexStatus, ListScope, MutationReceipt, NoteId, NoteList,
         NoteLocation, NoteLocationKind, NoteSummary, NoteVersion, OpenMode, OperationState,
-        ProjectionGeneration, RecoveryHint, SaveBodyReceipt, SaveBodyRequest, SearchQuery,
+        ProjectionGeneration, RecoveryDraft, RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, SaveBodyReceipt, SaveBodyRequest, SearchQuery,
         SearchResults, SettingsPatch, SortDirection, SortField, SortSpec, Timestamp, VersionedNote,
         WarningCode, validate_body,
     },
@@ -19,6 +19,7 @@ use crate::{
         storage::{ExportAuthorization, ExportObservation, LibraryScan, StoragePort},
     },
 };
+use super::recovery::{self, RecoveryStreams};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -132,6 +133,7 @@ pub(crate) struct Lifecycle {
     view: Option<View>,
     generation: CatalogGeneration,
     index_ok: bool,
+    recovery_streams: RecoveryStreams,
 }
 
 impl Lifecycle {
@@ -142,6 +144,7 @@ impl Lifecycle {
             view: None,
             generation: CatalogGeneration::default(),
             index_ok: false,
+            recovery_streams: RecoveryStreams::default(),
         }
     }
 
@@ -419,6 +422,8 @@ impl Lifecycle {
             .folder_id()
             .ok_or_else(|| error(ErrorCode::WrongLocation))?;
         let next = self.prepare_mutation()?;
+        let root = binding(&self.view()?.scan);
+        self.recovery_streams.validate_save(root, &request)?;
         let outcome = self
             .storage
             .write_body(request.id, &request.expected, &request.body, now);
@@ -452,9 +457,19 @@ impl Lifecycle {
             },
             changed,
         };
-        // CORE-008 owns same-stream cleanup; the receipt retains the exact
-        // session/generation/recovery identity, including durable no-op saves.
+        // Acknowledge only after storage confirms durability, including
+        // durable no-op. Cleanup uses exact observed record version/origin.
+        let cleanup = self.recovery_streams.acknowledge(self.storage.as_ref(), root, &request);
         let mut result = self.finish(receipt, next, changed);
+        if cleanup.is_err() {
+            result.warnings.push(CoreWarning {
+                code: WarningCode::RecoverySnapshotFailed,
+                context: crate::api::ErrorContext {
+                    affected: vec![AffectedIdentity::Note(request.id)],
+                    ..Default::default()
+                },
+            });
+        }
         if summary_unavailable {
             result.warnings.push(CoreWarning {
                 code: WarningCode::RecoverableIssue,
@@ -653,4 +668,31 @@ impl Lifecycle {
     ) -> Result<ExportReceipt, CoreError> {
         self.storage.export_body(body, destination, authorization)
     }
+    pub(crate) fn save_recovery(
+        &mut self,
+        draft: &DraftSnapshot,
+        id: Option<RecoveryId>,
+    ) -> Result<RecoverySummary, CoreError> {
+        // Conflict with the authoritative note is legal here. Check the
+        // active root without requiring a writable or fresh note version.
+        let scan = self.storage.scan()?;
+        self.recovery_streams.save(self.storage.as_ref(), binding(&scan), draft, id)
+    }
+
+    pub(crate) fn list_recovery(&self) -> Result<(Vec<RecoverySummary>, Vec<LibraryIssue>), CoreError> {
+        self.storage.list_recovery()
+    }
+
+    pub(crate) fn read_recovery(&self, key: RecoveryKey, expected: &RecoveryVersion) -> Result<RecoveryDraft, CoreError> {
+        self.storage.read_recovery(key, expected)
+    }
+
+    pub(crate) fn discard_recovery(&mut self, key: RecoveryKey, expected: &RecoveryVersion, generation: DraftGeneration) -> Result<(), CoreError> {
+        self.recovery_streams.discard(self.storage.as_ref(), key, expected, generation)
+    }
+
+    pub(crate) fn export_draft(&self, source: &ExportDraftSource, destination: &Path, authorization: &ExportAuthorization) -> Result<ExportReceipt, CoreError> {
+        recovery::export_draft(self.storage.as_ref(), source, destination, authorization)
+    }
+
 }

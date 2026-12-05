@@ -87,7 +87,7 @@ fn save(note: &VersionedNote, text: &str) -> SaveBodyRequest {
         expected: note.version.clone(),
         session_id: EditorSessionId::generate().unwrap(),
         generation: DraftGeneration::new(2),
-        recovery_id: Some(RecoveryId::generate().unwrap()),
+        recovery_id: None,
         body: text.into(),
     }
 }
@@ -714,4 +714,78 @@ mod fake_storage {
         assert!(receipt.value.changed);
         assert_eq!(state.borrow().note.note.body, "new");
     }
+}
+
+#[test]
+fn recovery_stream_cleanup_watermark_discard_and_restart_export() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let library = fixture.0.join("library");
+    let opened = service.open(&library, OpenMode::CreateEmpty, now()).unwrap();
+    let note = service.create_note(opened.value.default_folder_id, "base", now()).unwrap().value;
+    let mut a = DraftSnapshot {
+        library_id: opened.value.id,
+        note_id: note.note.id,
+        session_id: EditorSessionId::generate().unwrap(),
+        expected: note.version.clone(),
+        generation: DraftGeneration::new(3),
+        body: "newer\r\n".into(),
+        captured_at: now(),
+    };
+    let mut b = a.clone();
+    b.session_id = EditorSessionId::generate().unwrap();
+    b.generation = DraftGeneration::new(10);
+    b.body = "other session".into();
+    let sa = service.save_recovery(&a, None).unwrap();
+    let sb = service.save_recovery(&b, None).unwrap();
+    assert_ne!(sa.key, sb.key);
+    let mut request = save(&note, "older");
+    request.session_id = a.session_id;
+    request.generation = DraftGeneration::new(2);
+    request.recovery_id = Some(sa.key.recovery_id);
+    let saved = service.save_body(request, now()).unwrap();
+    assert_eq!(service.list_recovery().unwrap().0.len(), 2);
+    let mut request = save(&note, &a.body);
+    request.session_id = a.session_id;
+    request.generation = a.generation;
+    request.expected = saved.value.version;
+    request.recovery_id = Some(sa.key.recovery_id);
+    service.save_body(request, now()).unwrap();
+    let remaining = service.list_recovery().unwrap().0;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, sb.key);
+    assert!(service.save_recovery(&a, Some(sa.key.recovery_id)).is_err());
+    a.generation = DraftGeneration::new(4);
+    a.body = "later".into();
+    let later = service.save_recovery(&a, Some(sa.key.recovery_id)).unwrap();
+    assert!(service.discard_recovery(later.key, &sa.version, later.generation).is_err());
+    assert!(service.discard_recovery(later.key, &later.version, sa.generation).is_err());
+    service.discard_recovery(later.key, &later.version, later.generation).unwrap();
+    a.generation = DraftGeneration::new(5);
+    assert!(service.save_recovery(&a, Some(sa.key.recovery_id)).is_err());
+    let current = service.read_note(note.note.id, NoteLocationKind::Active).unwrap();
+    let mut no_snapshot = save(&current, &current.note.body);
+    no_snapshot.generation = DraftGeneration::new(7);
+    service.save_body(no_snapshot.clone(), now()).unwrap();
+    let late = DraftSnapshot {
+        session_id: no_snapshot.session_id,
+        expected: current.version.clone(),
+        generation: no_snapshot.generation,
+        body: current.note.body.clone(),
+        ..b.clone()
+    };
+    assert!(service.save_recovery(&late, None).is_err());
+    drop(service);
+    let mut service = fixture.indexed_service();
+    let entries = service.list_recovery().unwrap().0;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].key, sb.key);
+    assert_eq!(entries[0].generation, b.generation);
+    assert_eq!(entries[0].origin_status, RecoveryOriginStatus::Unavailable);
+    let target = fixture.0.join("external/recovered.md");
+    service.export_draft(&ExportDraftSource::Recovery { key: sb.key, expected: sb.version.clone() }, &target, &ExportAuthorization::NoReplace).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b.body.as_bytes());
+    assert!(service.read_recovery(sb.key, &sa.version).is_err());
+    service.discard_recovery(sb.key, &sb.version, b.generation).unwrap();
+    assert!(service.list_recovery().unwrap().0.is_empty());
 }
