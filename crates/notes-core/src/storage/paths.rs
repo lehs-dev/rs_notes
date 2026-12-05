@@ -342,7 +342,11 @@ impl Dir {
             }
             result.push(Name::new(OsStr::from_bytes(bytes))?);
         }
-        result.sort_by(|left, right| left.as_os_str().as_bytes().cmp(right.as_os_str().as_bytes()));
+        result.sort_by(|left, right| {
+            left.as_os_str()
+                .as_bytes()
+                .cmp(right.as_os_str().as_bytes())
+        });
         self.revalidate()?;
         Ok(result)
     }

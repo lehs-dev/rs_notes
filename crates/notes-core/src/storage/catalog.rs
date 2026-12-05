@@ -6,12 +6,21 @@
 
 use super::{
     atomic::{FileSnapshot, FileStamp, inspect},
-    codec::{manifests::{FolderManifest, LibraryManifest, TrashManifest}, note::NoteDocument},
+    codec::{
+        manifests::{FolderManifest, LibraryManifest, TrashManifest},
+        note::NoteDocument,
+    },
     failure,
     paths::{Dir, Identity, Name},
 };
-use crate::api::{AffectedIdentity, CoreError, ErrorCode, ErrorContext, FolderId, FolderVersion, LibraryIssue, NoteId, NoteLocation, NoteSnapshot, NoteVersion, Revision, VersionedNote};
-use std::{collections::{BTreeMap, BTreeSet}, os::unix::ffi::OsStrExt};
+use crate::api::{
+    AffectedIdentity, CoreError, ErrorCode, ErrorContext, FolderId, FolderVersion, LibraryIssue,
+    NoteId, NoteLocation, NoteSnapshot, NoteVersion, Revision, VersionedNote,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    os::unix::ffi::OsStrExt,
+};
 
 const MAX_DEPTH: usize = 128;
 const MAX_MANAGED_ENTRIES: usize = 100_000;
@@ -41,13 +50,21 @@ impl NoteRecord {
         }
         let document = NoteDocument::parse(&current.bytes, id)?;
         let note = NoteSnapshot {
-            id, folder_id: self.location.folder_id(),
-            created_at: document.created_at, updated_at: document.updated_at,
-            pinned: document.pinned, tags: document.tags, body: document.body,
-            revision: document.revision, location: self.location,
+            id,
+            folder_id: self.location.folder_id(),
+            created_at: document.created_at,
+            updated_at: document.updated_at,
+            pinned: document.pinned,
+            tags: document.tags,
+            body: document.body,
+            revision: document.revision,
+            location: self.location,
         };
         note.validate()?;
-        Ok(VersionedNote { note, version: self.version.clone() })
+        Ok(VersionedNote {
+            note,
+            version: self.version.clone(),
+        })
     }
 }
 
@@ -102,37 +119,68 @@ impl Catalog {
         let folders = root.child(&Name::new("folders")?)?;
         let trash = root.child(&Name::new("trash")?)?;
         let mut catalog = Self {
-            manifest, folders: BTreeMap::new(), notes: BTreeMap::new(),
-            issues: Vec::new(), seen_folders: BTreeSet::new(), seen_notes: BTreeSet::new(),
+            manifest,
+            folders: BTreeMap::new(),
+            notes: BTreeMap::new(),
+            issues: Vec::new(),
+            seen_folders: BTreeSet::new(),
+            seen_notes: BTreeSet::new(),
             inspected: 0,
         };
         catalog.scan_folders(&folders, None, 0)?;
         catalog.scan_trash(&trash)?;
-        if !catalog.folders.get(&catalog.manifest.default_folder_id).is_some_and(|folder| folder.parent.is_none()) {
-            catalog.issue(ErrorCode::ProtectedFolder, Some(AffectedIdentity::Folder(catalog.manifest.default_folder_id)));
+        if !catalog
+            .folders
+            .get(&catalog.manifest.default_folder_id)
+            .is_some_and(|folder| folder.parent.is_none())
+        {
+            catalog.issue(
+                ErrorCode::ProtectedFolder,
+                Some(AffectedIdentity::Folder(catalog.manifest.default_folder_id)),
+            );
         }
         root.revalidate()?;
         Ok(catalog)
     }
 
     pub(crate) fn ensure_writable(&self) -> Result<(), CoreError> {
-        if self.issues.is_empty() { Ok(()) } else { Err(failure(ErrorCode::RecoveryRequired)) }
+        if self.issues.is_empty() {
+            Ok(())
+        } else {
+            Err(failure(ErrorCode::RecoveryRequired))
+        }
     }
 
     fn count(&mut self) -> Result<(), CoreError> {
-        self.inspected = self.inspected.checked_add(1).ok_or_else(|| failure(ErrorCode::InvalidFormat))?;
-        if self.inspected > MAX_MANAGED_ENTRIES { return Err(failure(ErrorCode::InvalidFormat)); }
+        self.inspected = self
+            .inspected
+            .checked_add(1)
+            .ok_or_else(|| failure(ErrorCode::InvalidFormat))?;
+        if self.inspected > MAX_MANAGED_ENTRIES {
+            return Err(failure(ErrorCode::InvalidFormat));
+        }
         Ok(())
     }
 
     fn issue(&mut self, code: ErrorCode, identity: Option<AffectedIdentity>) {
-        self.issues.push(LibraryIssue { code, context: ErrorContext {
-            affected: identity.into_iter().collect(), ..ErrorContext::default()
-        } });
+        self.issues.push(LibraryIssue {
+            code,
+            context: ErrorContext {
+                affected: identity.into_iter().collect(),
+                ..ErrorContext::default()
+            },
+        });
     }
 
-    fn scan_folders(&mut self, parent_dir: &Dir, parent: Option<FolderId>, depth: usize) -> Result<(), CoreError> {
-        if depth > MAX_DEPTH { return Err(failure(ErrorCode::InvalidFormat)); }
+    fn scan_folders(
+        &mut self,
+        parent_dir: &Dir,
+        parent: Option<FolderId>,
+        depth: usize,
+    ) -> Result<(), CoreError> {
+        if depth > MAX_DEPTH {
+            return Err(failure(ErrorCode::InvalidFormat));
+        }
         let mut sibling_names = BTreeSet::new();
         for name in parent_dir.names()? {
             self.count()?;
@@ -147,25 +195,44 @@ impl Catalog {
                     let manifest_name = Name::new(".folder.toml")?;
                     let file = required(&directory, &manifest_name)?;
                     let manifest = FolderManifest::parse(&file.bytes, id)?;
-                    let mut evidence = fingerprint(&directory, &file.stamp, &manifest_name).to_vec();
+                    let mut evidence =
+                        fingerprint(&directory, &file.stamp, &manifest_name).to_vec();
                     evidence.extend_from_slice(file.stamp.revision.as_bytes());
-                    let version = FolderVersion::from_verified_bytes(*Revision::of_bytes(&evidence).as_bytes());
-                    Ok::<_, CoreError>(FolderRecord { directory, manifest, parent, stamp: file.stamp, version })
+                    let version = FolderVersion::from_verified_bytes(
+                        *Revision::of_bytes(&evidence).as_bytes(),
+                    );
+                    Ok::<_, CoreError>(FolderRecord {
+                        directory,
+                        manifest,
+                        parent,
+                        stamp: file.stamp,
+                        version,
+                    })
                 })();
                 match result {
                     Ok(record) => {
                         if !sibling_names.insert(record.manifest.name.collision_key().to_owned()) {
-                            self.issue(ErrorCode::NameCollision, Some(AffectedIdentity::Folder(id)));
+                            self.issue(
+                                ErrorCode::NameCollision,
+                                Some(AffectedIdentity::Folder(id)),
+                            );
                         }
                         // Traverse physical children even when a folder ID is
                         // duplicated, but never allow ambiguous catalog writes.
                         let directory = record.directory.clone();
-                        if unique { self.folders.insert(id, record); }
+                        if unique {
+                            self.folders.insert(id, record);
+                        }
                         self.scan_folders(&directory, Some(id), depth + 1)?;
                     }
                     Err(error) => self.issue(error.code, Some(AffectedIdentity::Folder(id))),
                 }
-            } else if let Some(id) = name.as_os_str().to_str().and_then(|raw| raw.strip_suffix(".md")).and_then(note_id) {
+            } else if let Some(id) = name
+                .as_os_str()
+                .to_str()
+                .and_then(|raw| raw.strip_suffix(".md"))
+                .and_then(note_id)
+            {
                 if let Some(parent) = parent {
                     self.scan_note(parent_dir, name, id, NoteLocation::Active(parent), None);
                 } else {
@@ -177,7 +244,14 @@ impl Catalog {
         Ok(())
     }
 
-    fn scan_note(&mut self, dir: &Dir, name: Name, id: NoteId, location: NoteLocation, trash: Option<TrashManifest>) {
+    fn scan_note(
+        &mut self,
+        dir: &Dir,
+        name: Name,
+        id: NoteId,
+        location: NoteLocation,
+        trash: Option<TrashManifest>,
+    ) {
         let unique = self.seen_notes.insert(id);
         if !unique {
             self.notes.remove(&id);
@@ -186,11 +260,24 @@ impl Catalog {
         let result = (|| {
             let file = required(dir, &name)?;
             let document = NoteDocument::parse(&file.bytes, id)?;
-            let version = NoteVersion::from_verified_parts(document.revision, location, fingerprint(dir, &file.stamp, &name));
-            Ok::<_, CoreError>(NoteRecord { directory: dir.clone(), name, stamp: file.stamp, location, version, trash })
+            let version = NoteVersion::from_verified_parts(
+                document.revision,
+                location,
+                fingerprint(dir, &file.stamp, &name),
+            );
+            Ok::<_, CoreError>(NoteRecord {
+                directory: dir.clone(),
+                name,
+                stamp: file.stamp,
+                location,
+                version,
+                trash,
+            })
         })();
         match result {
-            Ok(record) if unique => { self.notes.insert(id, record); }
+            Ok(record) if unique => {
+                self.notes.insert(id, record);
+            }
             Ok(_) => {}
             Err(error) => self.issue(error.code, Some(AffectedIdentity::Note(id))),
         }
@@ -199,14 +286,23 @@ impl Catalog {
     fn scan_trash(&mut self, root: &Dir) -> Result<(), CoreError> {
         for name in root.names()? {
             self.count()?;
-            let Some(id) = name.as_os_str().to_str().and_then(note_id) else { continue; };
+            let Some(id) = name.as_os_str().to_str().and_then(note_id) else {
+                continue;
+            };
             let result = (|| {
                 let entry = root.child(&name)?;
-                let manifest = TrashManifest::parse(&required(&entry, &Name::new("entry.toml")?)?.bytes, id)?;
+                let manifest =
+                    TrashManifest::parse(&required(&entry, &Name::new("entry.toml")?)?.bytes, id)?;
                 Ok::<_, CoreError>((entry, manifest))
             })();
             match result {
-                Ok((entry, manifest)) => self.scan_note(&entry, Name::new("note.md")?, id, NoteLocation::Trash, Some(manifest)),
+                Ok((entry, manifest)) => self.scan_note(
+                    &entry,
+                    Name::new("note.md")?,
+                    id,
+                    NoteLocation::Trash,
+                    Some(manifest),
+                ),
                 Err(error) => {
                     if !self.seen_notes.insert(id) {
                         self.notes.remove(&id);
@@ -223,42 +319,75 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{domain::{FolderName, LibraryId, OperationId, Timestamp}, storage::atomic::{WriteExpectation, atomic_write}};
+    use crate::{
+        domain::{FolderName, LibraryId, OperationId, Timestamp},
+        storage::atomic::{WriteExpectation, atomic_write},
+    };
     use std::{env, fs, os::unix::fs::symlink, path::PathBuf};
 
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let path = env::temp_dir().join(format!("rs-notes-catalog-{}", OperationId::generate().unwrap()));
+            let path = env::temp_dir().join(format!(
+                "rs-notes-catalog-{}",
+                OperationId::generate().unwrap()
+            ));
             fs::create_dir(&path).unwrap();
             Self(path)
         }
-        fn root(&self) -> Dir { Dir::open_root(&self.0).unwrap() }
+        fn root(&self) -> Dir {
+            Dir::open_root(&self.0).unwrap()
+        }
     }
     impl Drop for Fixture {
-        fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
     }
-    fn time() -> Timestamp { "2026-12-05T00:00:00Z".parse().unwrap() }
+    fn time() -> Timestamp {
+        "2026-12-05T00:00:00Z".parse().unwrap()
+    }
     fn write(dir: &Dir, name: &str, bytes: &[u8]) {
-        atomic_write(dir, &Name::new(name).unwrap(), bytes, WriteExpectation::NoReplace, |_| Ok(())).unwrap();
+        atomic_write(
+            dir,
+            &Name::new(name).unwrap(),
+            bytes,
+            WriteExpectation::NoReplace,
+            |_| Ok(()),
+        )
+        .unwrap();
     }
     fn folder(parent: &Dir, id: FolderId, display: &str) -> Dir {
-        let directory = parent.create_child(&Name::new(id.to_string()).unwrap()).unwrap();
-        let manifest = FolderManifest::create(id, FolderName::new(display).unwrap(), time()).unwrap();
+        let directory = parent
+            .create_child(&Name::new(id.to_string()).unwrap())
+            .unwrap();
+        let manifest =
+            FolderManifest::create(id, FolderName::new(display).unwrap(), time()).unwrap();
         write(&directory, ".folder.toml", &manifest.bytes().unwrap());
         directory
     }
     fn library(root: &Dir) -> (FolderId, Dir, Dir, Dir) {
         let id = LibraryId::generate().unwrap();
         let default = FolderId::generate().unwrap();
-        write(root, "library.toml", &LibraryManifest::create(id, default).unwrap().bytes().unwrap());
+        write(
+            root,
+            "library.toml",
+            &LibraryManifest::create(id, default)
+                .unwrap()
+                .bytes()
+                .unwrap(),
+        );
         let folders = root.create_child(&Name::new("folders").unwrap()).unwrap();
         let trash = root.create_child(&Name::new("trash").unwrap()).unwrap();
         let notes = folder(&folders, default, "Notes");
         (default, folders, notes, trash)
     }
     fn note(dir: &Dir, id: NoteId, body: &str) {
-        write(dir, &format!("{id}.md"), NoteDocument::create(id, time(), body).unwrap().original());
+        write(
+            dir,
+            &format!("{id}.md"),
+            NoteDocument::create(id, time(), body).unwrap().original(),
+        );
     }
 
     #[test]
@@ -282,9 +411,19 @@ mod tests {
         let snapshot = record.read(id).unwrap();
         assert_eq!(snapshot.note.body, "\n# Tiếng Việt\r\n");
         assert_eq!(snapshot.note.folder_id, Some(child_id));
-        assert_eq!(fs::read(child.native_path().join("unknown.md")).unwrap(), b"# external");
-        assert_eq!(fs::read(child.native_path().join("unknown-directory/keep")).unwrap(), b"keep");
-        fs::write(child.native_path().join(format!("{id}.md")), b"external changed").unwrap();
+        assert_eq!(
+            fs::read(child.native_path().join("unknown.md")).unwrap(),
+            b"# external"
+        );
+        assert_eq!(
+            fs::read(child.native_path().join("unknown-directory/keep")).unwrap(),
+            b"keep"
+        );
+        fs::write(
+            child.native_path().join(format!("{id}.md")),
+            b"external changed",
+        )
+        .unwrap();
         assert!(matches!(record.read(id), Err(error) if error.code == ErrorCode::RevisionConflict));
     }
 
@@ -295,13 +434,28 @@ mod tests {
         let (default, _, notes, trash) = library(&root);
         let id = NoteId::generate().unwrap();
         note(&notes, id, "active");
-        let entry = trash.create_child(&Name::new(id.to_string()).unwrap()).unwrap();
-        write(&entry, "note.md", NoteDocument::create(id, time(), "trashed").unwrap().original());
-        let manifest = TrashManifest::create(id, default, time(), &format!("folders/{default}/{id}.md")).unwrap();
+        let entry = trash
+            .create_child(&Name::new(id.to_string()).unwrap())
+            .unwrap();
+        write(
+            &entry,
+            "note.md",
+            NoteDocument::create(id, time(), "trashed")
+                .unwrap()
+                .original(),
+        );
+        let manifest =
+            TrashManifest::create(id, default, time(), &format!("folders/{default}/{id}.md"))
+                .unwrap();
         write(&entry, "entry.toml", &manifest.bytes().unwrap());
         let catalog = Catalog::scan(&root).unwrap();
         assert!(!catalog.notes.contains_key(&id));
-        assert!(catalog.issues.iter().any(|issue| issue.code == ErrorCode::DuplicateId));
+        assert!(
+            catalog
+                .issues
+                .iter()
+                .any(|issue| issue.code == ErrorCode::DuplicateId)
+        );
         assert!(catalog.ensure_writable().is_err());
         assert!(notes.native_path().join(format!("{id}.md")).is_file());
         assert!(entry.native_path().join("note.md").is_file());
@@ -323,8 +477,18 @@ mod tests {
         let catalog = Catalog::scan(&root).unwrap();
         assert!(!catalog.folders.contains_key(&first));
         assert!(!catalog.notes.contains_key(&id));
-        assert!(catalog.issues.iter().any(|issue| issue.code == ErrorCode::NameCollision));
-        assert!(catalog.issues.iter().any(|issue| issue.code == ErrorCode::DuplicateId));
+        assert!(
+            catalog
+                .issues
+                .iter()
+                .any(|issue| issue.code == ErrorCode::NameCollision)
+        );
+        assert!(
+            catalog
+                .issues
+                .iter()
+                .any(|issue| issue.code == ErrorCode::DuplicateId)
+        );
         assert!(catalog.ensure_writable().is_err());
         assert_eq!(fs::read(&outside).unwrap(), b"untouched");
         assert!(a.native_path().is_dir());
@@ -341,7 +505,14 @@ mod tests {
         note(&child, id, "body");
         let before = Catalog::scan(&root).unwrap();
         let old = &before.notes[&id];
-        let moved = super::super::atomic::move_directory(&notes, &Name::new(child_id.to_string()).unwrap(), &child, &folders, &Name::new(child_id.to_string()).unwrap()).unwrap();
+        let moved = super::super::atomic::move_directory(
+            &notes,
+            &Name::new(child_id.to_string()).unwrap(),
+            &child,
+            &folders,
+            &Name::new(child_id.to_string()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(moved.identity(), child.identity());
         let after = Catalog::scan(&root).unwrap();
         after.ensure_writable().unwrap();
