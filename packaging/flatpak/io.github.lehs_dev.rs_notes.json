@@ -1,0 +1,47 @@
+{
+  "id": "io.github.lehs_dev.rs_notes",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "50",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
+  ],
+  "command": "rs-notes",
+  "finish-args": [
+    "--socket=wayland",
+    "--device=dri"
+  ],
+  "build-options": {
+    "prepend-path": "/usr/lib/sdk/rust-stable/bin",
+    "env": {
+      "CARGO_NET_OFFLINE": "true",
+      "CARGO_INCREMENTAL": "0",
+      "RS_NOTES_FLATPAK": "1"
+    }
+  },
+  "modules": [
+    {
+      "name": "rs-notes",
+      "buildsystem": "simple",
+      "build-commands": [
+        "rustc --version && cargo --version",
+        "pkg-config --modversion gtk4 libadwaita-1 glib-2.0",
+        "pkg-config --atleast-version=4.22 gtk4 && pkg-config --atleast-version=1.9 libadwaita-1",
+        "cargo build --release --locked --offline -p notes-gtk --bin rs-notes",
+        "install -Dm755 target/release/rs-notes /app/bin/rs-notes",
+        "install -Dm644 data/io.github.lehs_dev.rs_notes.desktop /app/share/applications/io.github.lehs_dev.rs_notes.desktop",
+        "install -Dm644 data/io.github.lehs_dev.rs_notes.metainfo.xml /app/share/metainfo/io.github.lehs_dev.rs_notes.metainfo.xml",
+        "install -Dm644 data/io.github.lehs_dev.rs_notes.svg /app/share/icons/hicolor/scalable/apps/io.github.lehs_dev.rs_notes.svg",
+        "install -d /app/share/locale/vi/LC_MESSAGES",
+        "msgfmt --check -o /app/share/locale/vi/LC_MESSAGES/rs-notes.mo po/vi.po",
+        "install -Dm644 LICENSE /app/share/licenses/rs-notes/LICENSE"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": "source"
+        }
+      ]
+    }
+  ]
+}

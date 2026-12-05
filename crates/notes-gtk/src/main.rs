@@ -12,6 +12,7 @@ mod window;
 const APP_ID: &str = "io.github.lehs_dev.rs_notes";
 
 fn main() -> gtk::glib::ExitCode {
+    i18n::init();
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(|app| {
         if let Some(window) = app.active_window() {
