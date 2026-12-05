@@ -5,12 +5,12 @@
 
 use crate::{
     api::{
-        AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning, Effect, ErrorCode,
+        AffectedIdentity, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning, Effect, ErrorCode,
         ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, ImportItem, ImportReport,
         IndexStatus, ListScope, MutationReceipt, NoteId, NoteList, NoteLocation, NoteLocationKind,
         NoteSummary, NoteVersion, OpenMode, OperationState, ProjectionGeneration, RecoveryHint,
         SaveBodyReceipt, SaveBodyRequest, SearchQuery, SearchResults, SettingsPatch, SortDirection,
-        SortField, SortSpec, Timestamp, VersionedNote, WarningCode,
+        SortField, SortSpec, Timestamp, VersionedNote, WarningCode, validate_body,
     },
     markdown::{self, DerivedText},
     ports::{
@@ -393,7 +393,7 @@ impl Lifecycle {
         body: &str,
         now: Timestamp,
     ) -> Result<MutationReceipt<VersionedNote>, CoreError> {
-        derived(body)?;
+        validate_body(body)?;
         let next = self.prepare_mutation()?;
         let outcome = self
             .storage
@@ -407,9 +407,11 @@ impl Lifecycle {
         request: SaveBodyRequest,
         now: Timestamp,
     ) -> Result<MutationReceipt<SaveBodyReceipt>, CoreError> {
-        // Derive before the durable write, so parser limits cannot turn a
-        // successful save into a failed completion.
-        let text = derived(&request.body)?;
+        // Source storage is independent of rich-parser resource limits.
+        // A missing derived summary is explicitly marked in the receipt.
+        validate_body(&request.body)?;
+        let text = markdown::parse(&request.body, ProjectionGeneration::default())
+            .map(|parsed| parsed.derived);
         let folder_id = request
             .expected
             .location()
@@ -421,6 +423,14 @@ impl Lifecycle {
             .write_body(request.id, &request.expected, &request.body, now);
         let note = self.mutation_result(outcome)?;
         let changed = request.expected != note.version;
+        let summary_unavailable = text.is_err();
+        // The approved receipt has a mandatory summary. On parser failure
+        // its metadata/version are real, but title/preview are absent;
+        // RecoverableIssue identifies the affected note. Never use this
+        // placeholder as a successful parser output or search result.
+        let (title, preview) = text
+            .map(|text| (text.title, text.preview))
+            .unwrap_or_default();
         let receipt = SaveBodyReceipt {
             id: request.id,
             session_id: request.session_id,
@@ -431,8 +441,8 @@ impl Lifecycle {
             summary: NoteSummary {
                 id: note.note.id,
                 folder_id,
-                title: text.title,
-                preview: text.preview,
+                title,
+                preview,
                 created_at: note.note.created_at,
                 updated_at: note.note.updated_at,
                 pinned: note.note.pinned,
@@ -443,7 +453,17 @@ impl Lifecycle {
         };
         // CORE-008 owns same-stream cleanup; the receipt retains the exact
         // session/generation/recovery identity, including durable no-op saves.
-        Ok(self.finish(receipt, next, changed))
+        let mut result = self.finish(receipt, next, changed);
+        if summary_unavailable {
+            result.warnings.push(CoreWarning {
+                code: WarningCode::RecoverableIssue,
+                context: crate::api::ErrorContext {
+                    affected: vec![AffectedIdentity::Note(request.id)],
+                    ..Default::default()
+                },
+            });
+        }
+        Ok(result)
     }
 
     pub(crate) fn pin(

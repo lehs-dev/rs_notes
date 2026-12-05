@@ -355,3 +355,301 @@ fn import_fresh_ids_and_export_checks_never_modify_sources_or_overwrite_races() 
             .is_err()
     );
 }
+
+#[test]
+fn parser_limit_does_not_prevent_source_save_or_create() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let opened = service
+        .open(&fixture.0.join("library"), OpenMode::CreateEmpty, now())
+        .unwrap();
+    let folder = opened.value.default_folder_id;
+    let original = service.create_note(folder, "old", now()).unwrap().value;
+    let body = "x".repeat(4 * 1024 * 1024 + 1);
+    let saved = service.save_body(save(&original, &body), now()).unwrap();
+    assert!(saved.value.changed);
+    assert!(saved.warnings.iter().any(|warning| warning.code == WarningCode::RecoverableIssue));
+    assert!(saved.warnings.iter().any(|warning| warning.code == WarningCode::IndexDegraded));
+    let current = service.read_note(original.note.id, NoteLocationKind::Active).unwrap();
+    assert_eq!(current.note.body, body);
+    assert_eq!(current.version, saved.value.version);
+    assert!(matches!(service.search(&query("x")), Err(error) if error.code == ErrorCode::IndexUnavailable));
+    let created = service.create_note(folder, &body, now()).unwrap();
+    assert_eq!(created.value.note.body, body);
+    assert_eq!(service.read_note(created.value.note.id, NoteLocationKind::Active).unwrap().note.body, body);
+}
+
+mod fake_storage {
+    use super::*;
+    use crate::ports::storage::{ExportObservation, LibraryScan, NoteHeader, StoragePort};
+    use std::{cell::RefCell, path::Path, rc::Rc};
+
+    struct State {
+        note: VersionedNote,
+        fail_read: bool,
+        fail_write: Option<CoreError>,
+        fail_scan: bool,
+        writes: usize,
+    }
+
+    struct FakeStorage(Rc<RefCell<State>>);
+
+    fn failure(code: ErrorCode, effect: Effect) -> CoreError {
+        CoreError {
+            code,
+            effect,
+            context: Default::default(),
+            recovery: RecoveryHint::RetryAfterCheck,
+        }
+    }
+
+    fn snapshot(body: &str) -> VersionedNote {
+        let id: NoteId = "00000000-0000-4000-8000-000000000011".parse().unwrap();
+        let folder = "00000000-0000-4000-8000-000000000012".parse().unwrap();
+        let location = NoteLocation::Active(folder);
+        let revision = Revision::of_bytes(body.as_bytes());
+        VersionedNote {
+            note: NoteSnapshot {
+                id,
+                folder_id: Some(folder),
+                created_at: now(),
+                updated_at: now(),
+                pinned: false,
+                tags: Vec::new(),
+                body: body.to_owned(),
+                revision,
+                location,
+            },
+            version: NoteVersion::from_verified_parts(revision, location, [1; 32]),
+        }
+    }
+
+    fn view(note: &VersionedNote) -> LibraryScan {
+        let folder = note.note.folder_id.unwrap();
+        LibraryScan {
+            id: "00000000-0000-4000-8000-000000000013".parse().unwrap(),
+            root_fingerprint: Revision::of_bytes(b"fake-root"),
+            default_folder_id: folder,
+            access: LibraryAccess::Ready,
+            folders: vec![FolderInfo {
+                id: folder,
+                parent_id: None,
+                name: "Notes".into(),
+                direct_note_count: 1,
+                protected: true,
+                version: FolderVersion::from_verified_bytes([2; 32]),
+            }],
+            notes: vec![NoteHeader {
+                id: note.note.id,
+                location: note.note.location,
+                version: note.version.clone(),
+                created_at: note.note.created_at,
+                updated_at: note.note.updated_at,
+                pinned: note.note.pinned,
+                tags: note.note.tags.clone(),
+            }],
+            issues: Vec::new(),
+        }
+    }
+
+    impl StoragePort for FakeStorage {
+        fn open(&mut self, _: &Path, _: OpenMode, _: Timestamp) -> Result<LibraryScan, CoreError> {
+            self.scan()
+        }
+
+        fn scan(&mut self) -> Result<LibraryScan, CoreError> {
+            let state = self.0.borrow();
+            if state.fail_scan {
+                return Err(failure(ErrorCode::IoFailure, Effect::NoChange));
+            }
+            Ok(view(&state.note))
+        }
+
+        fn recover(&mut self) -> Result<LibraryScan, CoreError> { self.scan() }
+
+        fn read_note(&mut self, id: NoteId, expected: Option<&NoteVersion>) -> Result<VersionedNote, CoreError> {
+            let state = self.0.borrow();
+            if state.fail_read {
+                return Err(failure(ErrorCode::IoFailure, Effect::NoChange));
+            }
+            if id != state.note.note.id {
+                return Err(failure(ErrorCode::NotFound, Effect::NoChange));
+            }
+            if expected.is_some_and(|version| version != &state.note.version) {
+                return Err(failure(ErrorCode::RevisionConflict, Effect::NoChange));
+            }
+            Ok(state.note.clone())
+        }
+
+        fn committed_notes(&mut self) -> Result<Vec<VersionedNote>, CoreError> {
+            Ok(vec![self.0.borrow().note.clone()])
+        }
+
+        fn create_note(
+        &mut self,
+        _: FolderId,
+        _: NoteId,
+        _: &str,
+        _: Timestamp,
+    ) -> Result<VersionedNote, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn create_folder(
+        &mut self,
+        _: Option<FolderId>,
+        _: FolderId,
+        _: FolderName,
+        _: Timestamp,
+    ) -> Result<FolderInfo, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn rename_folder(
+        &mut self,
+        _: FolderId,
+        _: &FolderVersion,
+        _: FolderName,
+    ) -> Result<FolderInfo, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn move_folder(
+        &mut self,
+        _: FolderId,
+        _: &FolderVersion,
+        _: Option<FolderId>,
+    ) -> Result<FolderInfo, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn write_body(&mut self, id: NoteId, expected: &NoteVersion, body: &str, _: Timestamp) -> Result<VersionedNote, CoreError> {
+            let mut state = self.0.borrow_mut();
+            state.writes += 1;
+            if id != state.note.note.id || *expected != state.note.version {
+                return Err(failure(ErrorCode::RevisionConflict, Effect::NoChange));
+            }
+            if let Some(error) = state.fail_write.clone() {
+                return Err(error);
+            }
+            state.note = snapshot(body);
+            Ok(state.note.clone())
+        }
+
+        fn set_pinned(
+        &mut self,
+        _: NoteId,
+        _: &NoteVersion,
+        _: bool,
+    ) -> Result<VersionedNote, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn move_note(
+        &mut self,
+        _: NoteId,
+        _: &NoteVersion,
+        _: FolderId,
+    ) -> Result<VersionedNote, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn read_settings(&self) -> Result<AppSettings, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn write_settings(&mut self, _: &AppSettings) -> Result<(), CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn save_recovery(
+        &self,
+        _: &DraftSnapshot,
+        _: RecoveryId,
+    ) -> Result<RecoverySummary, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn list_recovery(&self) -> Result<(Vec<RecoverySummary>, Vec<LibraryIssue>), CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn read_recovery(
+        &self,
+        _: RecoveryKey,
+        _: &RecoveryVersion,
+    ) -> Result<RecoveryDraft, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn import_note(
+        &mut self,
+        _: &Path,
+        _: FolderId,
+        _: NoteId,
+        _: bool,
+        _: Timestamp,
+    ) -> Result<VersionedNote, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn inspect_export(&self, _: &Path) -> Result<ExportObservation, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn export_note(
+        &mut self,
+        _: NoteId,
+        _: &NoteVersion,
+        _: &Path,
+        _: bool,
+        _: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn export_body(
+        &self,
+        _: &str,
+        _: &Path,
+        _: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+    }
+
+    #[test]
+    fn storage_read_and_write_failures_are_not_empty_or_successful() {
+        let original = snapshot("old");
+        let state = Rc::new(RefCell::new(State {
+            note: original.clone(),
+            fail_read: false,
+            fail_write: None,
+            fail_scan: false,
+            writes: 0,
+        }));
+        let mut service = Lifecycle::new(Box::new(FakeStorage(state.clone())), Box::<FtsIndex>::default());
+        service.open(Path::new("/synthetic"), OpenMode::Existing, now()).unwrap();
+        let generation = service.generation();
+        state.borrow_mut().fail_read = true;
+        assert!(matches!(service.read_note(original.note.id, NoteLocationKind::Active), Err(error) if error.code == ErrorCode::IoFailure));
+        state.borrow_mut().fail_read = false;
+        state.borrow_mut().fail_write = Some(failure(ErrorCode::DiskFull, Effect::NoChange));
+        assert!(matches!(service.save_body(save(&original, "new"), now()), Err(error) if error.code == ErrorCode::DiskFull));
+        assert_eq!(service.generation(), generation);
+        assert_eq!(state.borrow().note.note.body, "old");
+        state.borrow_mut().fail_write = Some(failure(ErrorCode::OutcomeUncertain, Effect::Unknown));
+        assert!(matches!(service.save_body(save(&original, "new"), now()), Err(error) if error.effect == Effect::Unknown));
+        assert_eq!(service.index_status(), IndexStatus::Unavailable);
+        assert!(service.search(&query("old")).is_err());
+        state.borrow_mut().fail_write = None;
+        state.borrow_mut().fail_scan = true;
+        let writes = state.borrow().writes;
+        assert!(service.save_body(save(&original, "new"), now()).is_err());
+        assert_eq!(state.borrow().writes, writes);
+        state.borrow_mut().fail_scan = false;
+        let receipt = service.save_body(save(&original, "new"), now()).unwrap();
+        assert!(receipt.value.changed);
+        assert_eq!(state.borrow().note.note.body, "new");
+    }
+}
