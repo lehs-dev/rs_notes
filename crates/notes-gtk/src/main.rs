@@ -32,3 +32,6 @@ mod tests {
         assert!(gtk::gio::Application::id_is_valid(APP_ID));
     }
 }
+
+#[cfg(test)]
+mod coordinator_tests;
