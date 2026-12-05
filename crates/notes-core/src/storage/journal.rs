@@ -313,6 +313,7 @@ impl LockedLibrary {
         let control = self.root.child(&Name::new(".rs-notes")?)?;
         let journal = control.child(&Name::new("journal")?)?;
         self.catalog = if let Some((record, stamp)) = load_record(&journal)? {
+            if destructive::pending(&journal)? { return Err(blocked()); }
             replay(&self.root, &journal, &self.lock, record, stamp, |_| Ok(())).map_err(partial)?
         } else {
             destructive::recover(&self.root, &journal, &self.lock)?;

@@ -248,7 +248,7 @@ fn verify_origin(root: &Dir, batch: &Batch) -> Result<LibraryManifest, CoreError
 
 fn replay_folder(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, stamp: &mut FileStamp, step: &FolderStep, fault: &mut impl FnMut(Point) -> io::Result<()>) -> Result<(), CoreError> {
     let manifest = verify_origin(root, batch)?;
-    if step.path.contains(&manifest.default_folder_id) && step.id() == manifest.default_folder_id {
+    if step.id() == manifest.default_folder_id {
         return Err(failure(ErrorCode::ProtectedFolder));
     }
     let parent = open_folder(root, &step.path[..step.path.len()-1])?;
@@ -281,7 +281,8 @@ fn replay_folder(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, st
             sync_file(&stage, &manifest_name, step.manifest)?;
             dir.sync()?;
             parent.sync()?;
-            progress(dir, batch, stamp, batch.cursor, 1)?;
+            let cursor = batch.cursor;
+            progress(dir, batch, stamp, cursor, 1)?;
             fault(Point::FolderStageProgress).map_err(io_error)?;
         }
         lock.check()?;
@@ -293,7 +294,8 @@ fn replay_folder(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, st
             fault(Point::FolderManifestRemoved).map_err(io_error)?;
         }
         stage.sync()?;
-        progress(dir, batch, stamp, batch.cursor, 2)?;
+        let cursor = batch.cursor;
+        progress(dir, batch, stamp, cursor, 2)?;
         fault(Point::FolderManifestProgress).map_err(io_error)?;
         lock.check()?;
         ensure_batch(dir, stamp)?;
@@ -303,7 +305,8 @@ fn replay_folder(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, st
     if parent.entry(&name)?.is_some() || dir.entry(&stage_name)?.is_some() { return Err(blocked()); }
     parent.sync()?;
     dir.sync()?;
-    progress(dir, batch, stamp, batch.cursor + 1, 0)?;
+    let next = batch.cursor + 1;
+    progress(dir, batch, stamp, next, 0)?;
     fault(Point::FolderProgress).map_err(io_error)?;
     Ok(())
 }

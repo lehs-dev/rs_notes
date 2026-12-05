@@ -9,11 +9,11 @@ use super::{
 };
 use crate::{
     api::{
-        AffectedIdentity, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning,
+        AffectedIdentity, AffectedItem, AffectedVersion, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning,
         DestructiveIntent, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportDraftSource,
         ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, ImportItem, ImportReport,
         IndexStatus, LibraryIssue, ListScope, MutationReceipt, NoteId, NoteList, NoteLocation,
-        NoteLocationKind, NoteSummary, NoteVersion, OpenMode, OperationState, ProjectionGeneration,
+        NoteLocationKind, NoteSummary, NoteVersion, OpenMode, OperationId, OperationReport, OperationState, ProjectionGeneration,
         RecoveryDraft, RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion,
         RestoreReceipt, SaveBodyReceipt, SaveBodyRequest, SearchQuery, SearchResults,
         SettingsPatch, SortDirection, SortField, SortSpec, Timestamp, TrashInfo, VersionedNote,
@@ -22,7 +22,7 @@ use crate::{
     markdown::{self, DerivedText},
     ports::{
         search::{IndexBinding, IndexChange, SearchIndexPort},
-        storage::{ExportAuthorization, ExportObservation, LibraryScan, StoragePort},
+        storage::{BatchAction, ExportAuthorization, ExportObservation, LibraryScan, StoragePort},
     },
 };
 use std::{
@@ -686,6 +686,92 @@ impl Lifecycle {
     pub(crate) fn revalidate_destructive(&mut self, plan: &PlannedAction) -> Result<(), CoreError> {
         self.refresh()?;
         plan.revalidate(&self.view()?.scan, self.generation)
+    }
+
+    /// Called only with an already consumed, validated runtime token.
+    pub(crate) fn execute_destructive(&mut self, plan: &PlannedAction, now: Timestamp) -> Result<MutationReceipt<OperationReport>, CoreError> {
+        self.revalidate_destructive(plan)?;
+        match &plan.intent {
+            DestructiveIntent::TrashNote { id, expected } => {
+                let receipt = self.trash_note(*id, expected, now)?;
+                let op = OperationId::generate()?;
+                Ok(MutationReceipt {
+                    catalog_generation: receipt.catalog_generation,
+                    warnings: receipt.warnings,
+                    value: OperationReport { operation_id: op, state: OperationState::Complete, completed: vec![AffectedItem::Note(*id)], pending: Vec::new(), failures: Vec::new() },
+                })
+            }
+            DestructiveIntent::PurgeNote { id, expected } => {
+                let receipt = self.purge_note(*id, expected)?;
+                let op = OperationId::generate()?;
+                Ok(MutationReceipt {
+                    catalog_generation: receipt.catalog_generation,
+                    warnings: receipt.warnings,
+                    value: OperationReport { operation_id: op, state: OperationState::Complete, completed: vec![AffectedItem::Note(*id)], pending: Vec::new(), failures: Vec::new() },
+                })
+            }
+            DestructiveIntent::DeleteFolder { id, .. } => self.execute_batch(BatchAction::DeleteFolder(*id), &plan.affected, now),
+            DestructiveIntent::EmptyTrash => self.execute_batch(BatchAction::EmptyTrash, &plan.affected, now),
+        }
+    }
+
+    fn execute_batch(&mut self, action: BatchAction, affected: &[AffectedVersion], now: Timestamp) -> Result<MutationReceipt<OperationReport>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let outcome = self.storage.execute_batch(action, affected, now);
+        let report = self.mutation_result(outcome)?;
+        if report.state == OperationState::RecoveryRequired {
+            // Do not serve a stale view or query during a blocked intent,
+            // even when no completed step has yet been acknowledged.
+            self.view = None;
+            self.index_ok = false;
+            self.generation = next;
+            return Ok(MutationReceipt {
+                value: report,
+                catalog_generation: self.generation,
+                warnings: vec![index_warning(), CoreWarning {
+                    code: WarningCode::RecoverableIssue,
+                    context: Default::default(),
+                }],
+            });
+        }
+        let changed = !report.completed.is_empty();
+        Ok(self.finish(report, next, changed))
+    }
+
+    /// Runtime supplies a trusted clock sample; an observed discontinuity
+    /// skips all automatic destructive work rather than expiring by guess.
+    pub(crate) fn cleanup_expired(&mut self, now: Timestamp, clock_trusted: bool) -> Result<MutationReceipt<OperationReport>, CoreError> {
+        self.refresh()?;
+        let scan = &self.view()?.scan;
+        let mut affected = Vec::new();
+        let mut skipped_clock = !clock_trusted;
+        for note in &scan.notes {
+            if let Some(trash) = note.trash {
+                if now < trash.deleted_at || destructive::expires_at(trash.deleted_at).is_err() {
+                    skipped_clock = true;
+                }
+                if destructive::eligible(trash.deleted_at, now, clock_trusted) {
+                    affected.push(AffectedVersion::Note { id: note.id, version: note.version.clone() });
+                }
+            }
+        }
+        affected.sort_by_key(|item| match item {
+            AffectedVersion::Note { id, .. } => Some(*id),
+            AffectedVersion::Folder { .. } => None,
+        });
+        let mut receipt = if affected.is_empty() {
+            MutationReceipt {
+                value: OperationReport { operation_id: OperationId::generate()?, state: OperationState::Complete, completed: Vec::new(), pending: Vec::new(), failures: Vec::new() },
+                catalog_generation: self.generation,
+                warnings: Vec::new(),
+            }
+        } else {
+            self.execute_batch(BatchAction::Expired, &affected, now)?
+        };
+        if skipped_clock {
+            receipt.warnings.push(CoreWarning { code: WarningCode::RecoverableIssue, context: Default::default() });
+        }
+        Ok(receipt)
     }
 
     pub(crate) fn list_trash(&mut self) -> Result<(CatalogGeneration, Vec<TrashInfo>), CoreError> {
