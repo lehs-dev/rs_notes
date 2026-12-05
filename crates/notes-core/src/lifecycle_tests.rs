@@ -23,10 +23,18 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let base = env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
-        let path = base.join(format!("rs-notes-lifecycle-{}", OperationId::generate().unwrap()));
+        let path = base.join(format!(
+            "rs-notes-lifecycle-{}",
+            OperationId::generate().unwrap()
+        ));
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        for name in ["config", "state", "data", "cache", "library", "other", "external"] {
-            fs::DirBuilder::new().mode(0o700).create(path.join(name)).unwrap();
+        for name in [
+            "config", "state", "data", "cache", "library", "other", "external",
+        ] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path.join(name))
+                .unwrap();
         }
         Self(path)
     }
@@ -43,7 +51,8 @@ impl Fixture {
             &Dir::open_root(&paths.state).unwrap(),
             paths,
             [],
-        ).unwrap();
+        )
+        .unwrap();
         Lifecycle::new(Box::new(storage), index)
     }
 
@@ -134,7 +143,11 @@ impl SearchIndexPort for FailingIndex {
     }
 
     fn status(&self, _: CatalogGeneration) -> IndexStatus {
-        if self.active { IndexStatus::Ready } else { IndexStatus::Unavailable }
+        if self.active {
+            IndexStatus::Ready
+        } else {
+            IndexStatus::Unavailable
+        }
     }
 
     fn query(&self, _: CatalogGeneration, _: &SearchQuery) -> Result<SearchResults, CoreError> {
@@ -146,29 +159,54 @@ impl SearchIndexPort for FailingIndex {
 fn durable_save_receipt_survives_index_failure_and_noop_retains_revision() {
     let fixture = Fixture::new();
     let mut service = fixture.service(Box::<FailingIndex>::default());
-    let opened = service.open(&fixture.0.join("library"), OpenMode::CreateEmpty, now()).unwrap();
+    let opened = service
+        .open(&fixture.0.join("library"), OpenMode::CreateEmpty, now())
+        .unwrap();
     let folder = opened.value.default_folder_id;
     let created = service.create_note(folder, "old", now()).unwrap();
-    assert!(created.warnings.iter().any(|warning| warning.code == WarningCode::IndexDegraded));
+    assert!(
+        created
+            .warnings
+            .iter()
+            .any(|warning| warning.code == WarningCode::IndexDegraded)
+    );
     let request = save(&created.value, "new\r\n");
     let saved = service.save_body(request.clone(), now()).unwrap();
     assert!(saved.value.changed);
-    assert!(saved.warnings.iter().any(|warning| warning.code == WarningCode::IndexDegraded));
+    assert!(
+        saved
+            .warnings
+            .iter()
+            .any(|warning| warning.code == WarningCode::IndexDegraded)
+    );
     assert_eq!(service.index_status(), IndexStatus::Unavailable);
     assert_eq!(saved.value.recovery_id, request.recovery_id);
     assert_eq!(saved.value.session_id, request.session_id);
     assert_eq!(saved.value.generation, request.generation);
-    let current = service.read_note(created.value.note.id, NoteLocationKind::Active).unwrap();
+    let current = service
+        .read_note(created.value.note.id, NoteLocationKind::Active)
+        .unwrap();
     assert_eq!(current.note.body, "new\r\n");
     assert_eq!(current.version, saved.value.version);
     let generation = service.generation();
-    let noop = service.save_body(save(&current, &current.note.body), now()).unwrap();
+    let noop = service
+        .save_body(save(&current, &current.note.body), now())
+        .unwrap();
     assert!(!noop.value.changed);
     assert_eq!(noop.value.version, current.version);
     assert_eq!(noop.catalog_generation, generation);
-    assert!(matches!(service.search(&query("new")), Err(error) if error.code == ErrorCode::IndexUnavailable));
+    assert!(
+        matches!(service.search(&query("new")), Err(error) if error.code == ErrorCode::IndexUnavailable)
+    );
     assert!(service.save_body(request, now()).is_err());
-    assert_eq!(service.read_note(current.note.id, NoteLocationKind::Active).unwrap().note.body, "new\r\n");
+    assert_eq!(
+        service
+            .read_note(current.note.id, NoteLocationKind::Active)
+            .unwrap()
+            .note
+            .body,
+        "new\r\n"
+    );
 }
 
 #[test]
@@ -176,18 +214,41 @@ fn committed_index_scope_sort_and_switch_are_consistent() {
     let fixture = Fixture::new();
     let mut service = fixture.indexed_service();
     let library = fixture.0.join("library");
-    let opened = service.open(&library, OpenMode::CreateEmpty, now()).unwrap();
+    let opened = service
+        .open(&library, OpenMode::CreateEmpty, now())
+        .unwrap();
     assert_eq!(service.index_status(), IndexStatus::Ready);
     let folder = opened.value.default_folder_id;
-    let a = service.create_note(folder, "# Điện thoại", now()).unwrap().value;
+    let a = service
+        .create_note(folder, "# Điện thoại", now())
+        .unwrap()
+        .value;
     let b = service.create_note(folder, "# Other", now()).unwrap().value;
     service.pin(b.note.id, &b.version, true).unwrap();
-    let list = service.list(ListScope::Folder(folder), SortSpec { field: SortField::Title, direction: SortDirection::Asc }).unwrap();
+    let list = service
+        .list(
+            ListScope::Folder(folder),
+            SortSpec {
+                field: SortField::Title,
+                direction: SortDirection::Asc,
+            },
+        )
+        .unwrap();
     assert_eq!(list.rows[0].id, b.note.id);
-    assert_eq!(service.search(&query("dien")).unwrap().hits[0].note_id, a.note.id);
+    assert_eq!(
+        service.search(&query("dien")).unwrap().hits[0].note_id,
+        a.note.id
+    );
     fs::write(fixture.0.join("other/unknown"), b"keep").unwrap();
-    assert!(service.open(&fixture.0.join("other"), OpenMode::Existing, now()).is_err());
-    assert_eq!(service.settings().unwrap().active_library_path, Some(library));
+    assert!(
+        service
+            .open(&fixture.0.join("other"), OpenMode::Existing, now())
+            .is_err()
+    );
+    assert_eq!(
+        service.settings().unwrap().active_library_path,
+        Some(library)
+    );
     assert_eq!(service.search(&query("dien")).unwrap().hits.len(), 1);
     assert_eq!(service.catalog().unwrap().active_total, 2);
     fs::remove_file(fixture.0.join("other/unknown")).unwrap();
@@ -195,7 +256,11 @@ fn committed_index_scope_sort_and_switch_are_consistent() {
     service.open(&other, OpenMode::CreateEmpty, now()).unwrap();
     assert_eq!(service.settings().unwrap().active_library_path, Some(other));
     assert!(service.search(&query("dien")).unwrap().hits.is_empty());
-    assert!(service.read_note(a.note.id, NoteLocationKind::Active).is_err());
+    assert!(
+        service
+            .read_note(a.note.id, NoteLocationKind::Active)
+            .is_err()
+    );
 }
 
 #[test]
@@ -203,14 +268,34 @@ fn import_fresh_ids_and_export_checks_never_modify_sources_or_overwrite_races() 
     let fixture = Fixture::new();
     let mut service = fixture.indexed_service();
     let library = fixture.0.join("library");
-    let opened = service.open(&library, OpenMode::CreateEmpty, now()).unwrap();
+    let opened = service
+        .open(&library, OpenMode::CreateEmpty, now())
+        .unwrap();
     let folder = opened.value.default_folder_id;
-    let original = service.create_note(folder, "# Nội dung\r\n", now()).unwrap().value;
+    let original = service
+        .create_note(folder, "# Nội dung\r\n", now())
+        .unwrap()
+        .value;
     let source = fixture.0.join("external/source.md");
-    service.export_note(original.note.id, &original.version, &source, true, &ExportAuthorization::NoReplace).unwrap();
+    service
+        .export_note(
+            original.note.id,
+            &original.version,
+            &source,
+            true,
+            &ExportAuthorization::NoReplace,
+        )
+        .unwrap();
     let bytes = fs::read(&source).unwrap();
     let missing = fixture.0.join("external/missing.md");
-    let imported = service.import(vec![source.clone(), missing, source.clone()], folder, true, now()).unwrap();
+    let imported = service
+        .import(
+            vec![source.clone(), missing, source.clone()],
+            folder,
+            true,
+            now(),
+        )
+        .unwrap();
     assert_eq!(imported.value.state, OperationState::Partial);
     let first = *imported.value.items[0].outcome.as_ref().unwrap();
     let second = *imported.value.items[2].outcome.as_ref().unwrap();
@@ -218,11 +303,28 @@ fn import_fresh_ids_and_export_checks_never_modify_sources_or_overwrite_races() 
     assert_ne!(second, first);
     assert!(imported.value.items[1].outcome.is_err());
     assert_eq!(fs::read(&source).unwrap(), bytes);
-    assert_eq!(service.read_note(first, NoteLocationKind::Active).unwrap().note.body, original.note.body);
+    assert_eq!(
+        service
+            .read_note(first, NoteLocationKind::Active)
+            .unwrap()
+            .note
+            .body,
+        original.note.body
+    );
     let dest = fixture.0.join("external/result.md");
     assert!(service.inspect_export(&dest).unwrap().existing.is_none());
     fs::write(&dest, b"external").unwrap();
-    assert!(service.export_note(original.note.id, &original.version, &dest, false, &ExportAuthorization::NoReplace).is_err());
+    assert!(
+        service
+            .export_note(
+                original.note.id,
+                &original.version,
+                &dest,
+                false,
+                &ExportAuthorization::NoReplace
+            )
+            .is_err()
+    );
     let observed = service.inspect_export(&dest).unwrap();
     fs::write(&dest, b"changed").unwrap();
     assert!(matches!(
@@ -231,7 +333,25 @@ fn import_fresh_ids_and_export_checks_never_modify_sources_or_overwrite_races() 
     ));
     assert_eq!(fs::read(&dest).unwrap(), b"changed");
     let observed = service.inspect_export(&dest).unwrap();
-    service.export_note(original.note.id, &original.version, &dest, false, &ExportAuthorization::Confirmed(observed)).unwrap();
+    service
+        .export_note(
+            original.note.id,
+            &original.version,
+            &dest,
+            false,
+            &ExportAuthorization::Confirmed(observed),
+        )
+        .unwrap();
     assert_eq!(fs::read(&dest).unwrap(), original.note.body.as_bytes());
-    assert!(service.export_note(original.note.id, &original.version, &library.join("protected.md"), false, &ExportAuthorization::NoReplace).is_err());
+    assert!(
+        service
+            .export_note(
+                original.note.id,
+                &original.version,
+                &library.join("protected.md"),
+                false,
+                &ExportAuthorization::NoReplace
+            )
+            .is_err()
+    );
 }

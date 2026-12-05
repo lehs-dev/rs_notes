@@ -5,12 +5,12 @@
 
 use crate::{
     api::{
-        AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning, Effect, ErrorCode, ExportReceipt, ImportItem, ImportReport, OperationState,
-        FolderId, FolderInfo, FolderName, FolderVersion, IndexStatus, ListScope, MutationReceipt,
-        NoteId, NoteList, NoteLocation, NoteLocationKind, NoteSummary, NoteVersion, OpenMode,
-        ProjectionGeneration, RecoveryHint, SaveBodyReceipt, SaveBodyRequest, SearchQuery,
-        SearchResults, SettingsPatch, SortDirection, SortField, SortSpec, Timestamp,
-        VersionedNote, WarningCode,
+        AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning, Effect, ErrorCode,
+        ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, ImportItem, ImportReport,
+        IndexStatus, ListScope, MutationReceipt, NoteId, NoteList, NoteLocation, NoteLocationKind,
+        NoteSummary, NoteVersion, OpenMode, OperationState, ProjectionGeneration, RecoveryHint,
+        SaveBodyReceipt, SaveBodyRequest, SearchQuery, SearchResults, SettingsPatch, SortDirection,
+        SortField, SortSpec, Timestamp, VersionedNote, WarningCode,
     },
     markdown::{self, DerivedText},
     ports::{
@@ -18,7 +18,10 @@ use crate::{
         storage::{ExportAuthorization, ExportObservation, LibraryScan, StoragePort},
     },
 };
-use std::{collections::BTreeMap, path::{Path, PathBuf}};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 fn error(code: ErrorCode) -> CoreError {
     CoreError {
@@ -43,7 +46,10 @@ fn derived(body: &str) -> Result<DerivedText, CoreError> {
 }
 
 fn summary(note: &VersionedNote, derived: DerivedText) -> Result<NoteSummary, CoreError> {
-    let folder_id = note.note.location.folder_id()
+    let folder_id = note
+        .note
+        .location
+        .folder_id()
         .ok_or_else(|| error(ErrorCode::WrongLocation))?;
     Ok(NoteSummary {
         id: note.note.id,
@@ -72,8 +78,16 @@ fn same_scan(left: &LibraryScan, right: &LibraryScan) -> bool {
         && left.issues.is_empty() == right.issues.is_empty()
         && left.folders.len() == right.folders.len()
         && left.notes.len() == right.notes.len()
-        && left.folders.iter().zip(&right.folders).all(|(a,b)| a.id == b.id && a.version == b.version)
-        && left.notes.iter().zip(&right.notes).all(|(a,b)| a.id == b.id && a.version == b.version)
+        && left
+            .folders
+            .iter()
+            .zip(&right.folders)
+            .all(|(a, b)| a.id == b.id && a.version == b.version)
+        && left
+            .notes
+            .iter()
+            .zip(&right.notes)
+            .all(|(a, b)| a.id == b.id && a.version == b.version)
 }
 
 struct View {
@@ -85,9 +99,7 @@ fn capture(storage: &mut dyn StoragePort) -> Result<View, CoreError> {
     let before = storage.scan()?;
     let mut notes = BTreeMap::new();
     for note in storage.committed_notes()? {
-        if note.note.location.folder_id().is_none()
-            || notes.insert(note.note.id, note).is_some()
-        {
+        if note.note.location.folder_id().is_none() || notes.insert(note.note.id, note).is_some() {
             return Err(error(ErrorCode::InternalInvariant));
         }
     }
@@ -99,7 +111,10 @@ fn capture(storage: &mut dyn StoragePort) -> Result<View, CoreError> {
     for header in &after.notes {
         if header.location.folder_id().is_some() {
             count += 1;
-            if !notes.get(&header.id).is_some_and(|note| note.version == header.version) {
+            if !notes
+                .get(&header.id)
+                .is_some_and(|note| note.version == header.version)
+            {
                 return Err(error(ErrorCode::RevisionConflict));
             }
         }
@@ -158,14 +173,21 @@ impl Lifecycle {
             && binding(&view.scan) == binding(&scan)
         {
             let snapshots = view.notes.values().cloned().collect::<Vec<_>>();
-            self.index_ok = self.index.activate(binding(&view.scan), next, &snapshots).is_ok();
+            self.index_ok = self
+                .index
+                .activate(binding(&view.scan), next, &snapshots)
+                .is_ok();
             scan = view.scan.clone();
             self.view = Some(view);
         }
         Ok(MutationReceipt {
             value: scan,
             catalog_generation: next,
-            warnings: if self.index_ok { Vec::new() } else { vec![index_warning()] },
+            warnings: if self.index_ok {
+                Vec::new()
+            } else {
+                vec![index_warning()]
+            },
         })
     }
 
@@ -180,7 +202,11 @@ impl Lifecycle {
                 return Err(failure);
             }
         };
-        if self.view.as_ref().is_some_and(|view| same_scan(&view.scan, &next_view.scan)) {
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|view| same_scan(&view.scan, &next_view.scan))
+        {
             self.view = Some(next_view);
             return Ok(());
         }
@@ -201,7 +227,11 @@ impl Lifecycle {
                     }
                 }
                 for (id, note) in &view.notes {
-                    if old.notes.get(id).is_none_or(|old| old.version != note.version) {
+                    if old
+                        .notes
+                        .get(id)
+                        .is_none_or(|old| old.version != note.version)
+                    {
                         changes.push(IndexChange::Upsert(note));
                     }
                 }
@@ -225,7 +255,10 @@ impl Lifecycle {
     fn mutation_result<T>(&mut self, result: Result<T, CoreError>) -> Result<T, CoreError> {
         if let Err(failure) = &result
             && (failure.effect != Effect::NoChange
-                || matches!(failure.code, ErrorCode::RevisionConflict | ErrorCode::RecoveryRequired))
+                || matches!(
+                    failure.code,
+                    ErrorCode::RevisionConflict | ErrorCode::RecoveryRequired
+                ))
         {
             // A possibly committed mutation or stale expected token
             // invalidates cached reads until authority is reconciled.
@@ -235,11 +268,22 @@ impl Lifecycle {
         result
     }
 
-    fn finish<T>(&mut self, value: T, next: CatalogGeneration, changed: bool) -> MutationReceipt<T> {
+    fn finish<T>(
+        &mut self,
+        value: T,
+        next: CatalogGeneration,
+        changed: bool,
+    ) -> MutationReceipt<T> {
         // Storage has already acknowledged durability. Refresh errors
         // invalidate the view/index, but the durable receipt survives.
         match capture(self.storage.as_mut()) {
-            Ok(view) if changed || self.view.as_ref().is_none_or(|old| !same_scan(&old.scan, &view.scan)) => {
+            Ok(view)
+                if changed
+                    || self
+                        .view
+                        .as_ref()
+                        .is_none_or(|old| !same_scan(&old.scan, &view.scan)) =>
+            {
                 self.publish_view(view, next);
             }
             Ok(view) => self.view = Some(view),
@@ -252,7 +296,11 @@ impl Lifecycle {
         MutationReceipt {
             value,
             catalog_generation: self.generation,
-            warnings: if self.index_ok { Vec::new() } else { vec![index_warning()] },
+            warnings: if self.index_ok {
+                Vec::new()
+            } else {
+                vec![index_warning()]
+            },
         }
     }
 
@@ -263,9 +311,16 @@ impl Lifecycle {
     pub(crate) fn catalog(&mut self) -> Result<CatalogSnapshot, CoreError> {
         self.refresh()?;
         let view = self.view()?;
-        let active_total = u64::try_from(view.notes.len()).map_err(|_| error(ErrorCode::InternalInvariant))?;
-        let trash_total = u64::try_from(view.scan.notes.iter().filter(|note| note.location == NoteLocation::Trash).count())
-            .map_err(|_| error(ErrorCode::InternalInvariant))?;
+        let active_total =
+            u64::try_from(view.notes.len()).map_err(|_| error(ErrorCode::InternalInvariant))?;
+        let trash_total = u64::try_from(
+            view.scan
+                .notes
+                .iter()
+                .filter(|note| note.location == NoteLocation::Trash)
+                .count(),
+        )
+        .map_err(|_| error(ErrorCode::InternalInvariant))?;
         Ok(CatalogSnapshot {
             generation: self.generation,
             folders: view.scan.folders.clone(),
@@ -290,12 +345,19 @@ impl Lifecycle {
             }
             rows.push(summary(note, derived(&note.note.body)?)?);
         }
-        rows.sort_by(|a,b| {
+        rows.sort_by(|a, b| {
             let ordering = match sort.field {
                 SortField::CreatedAt => a.created_at.cmp(&b.created_at),
                 SortField::UpdatedAt => a.updated_at.cmp(&b.updated_at),
-                SortField::Title => a.title.as_ref().map(|text| caseless::default_case_fold_str(text))
-                    .cmp(&b.title.as_ref().map(|text| caseless::default_case_fold_str(text))),
+                SortField::Title => a
+                    .title
+                    .as_ref()
+                    .map(|text| caseless::default_case_fold_str(text))
+                    .cmp(
+                        &b.title
+                            .as_ref()
+                            .map(|text| caseless::default_case_fold_str(text)),
+                    ),
             };
             let ordering = match sort.direction {
                 SortDirection::Asc => ordering,
@@ -303,34 +365,60 @@ impl Lifecycle {
             };
             b.pinned.cmp(&a.pinned).then(ordering).then(a.id.cmp(&b.id))
         });
-        Ok(NoteList { generation: self.generation, rows })
+        Ok(NoteList {
+            generation: self.generation,
+            rows,
+        })
     }
 
-    pub(crate) fn read_note(&mut self, id: NoteId, location: NoteLocationKind) -> Result<VersionedNote, CoreError> {
+    pub(crate) fn read_note(
+        &mut self,
+        id: NoteId,
+        location: NoteLocationKind,
+    ) -> Result<VersionedNote, CoreError> {
         let note = self.storage.read_note(id, None)?;
-        if !matches!((location, note.note.location),
-            (NoteLocationKind::Active, NoteLocation::Active(_)) | (NoteLocationKind::Trash, NoteLocation::Trash))
-        {
+        if !matches!(
+            (location, note.note.location),
+            (NoteLocationKind::Active, NoteLocation::Active(_))
+                | (NoteLocationKind::Trash, NoteLocation::Trash)
+        ) {
             return Err(error(ErrorCode::WrongLocation));
         }
         Ok(note)
     }
 
-    pub(crate) fn create_note(&mut self, folder: FolderId, body: &str, now: Timestamp) -> Result<MutationReceipt<VersionedNote>, CoreError> {
+    pub(crate) fn create_note(
+        &mut self,
+        folder: FolderId,
+        body: &str,
+        now: Timestamp,
+    ) -> Result<MutationReceipt<VersionedNote>, CoreError> {
         derived(body)?;
         let next = self.prepare_mutation()?;
-        let outcome = self.storage.create_note(folder, NoteId::generate()?, body, now);
+        let outcome = self
+            .storage
+            .create_note(folder, NoteId::generate()?, body, now);
         let note = self.mutation_result(outcome)?;
         Ok(self.finish(note, next, true))
     }
 
-    pub(crate) fn save_body(&mut self, request: SaveBodyRequest, now: Timestamp) -> Result<MutationReceipt<SaveBodyReceipt>, CoreError> {
+    pub(crate) fn save_body(
+        &mut self,
+        request: SaveBodyRequest,
+        now: Timestamp,
+    ) -> Result<MutationReceipt<SaveBodyReceipt>, CoreError> {
         // Derive before the durable write, so parser limits cannot turn a
         // successful save into a failed completion.
         let text = derived(&request.body)?;
-        let folder_id = request.expected.location().folder_id().ok_or_else(|| error(ErrorCode::WrongLocation))?;
+        let folder_id = request
+            .expected
+            .location()
+            .folder_id()
+            .ok_or_else(|| error(ErrorCode::WrongLocation))?;
         let next = self.prepare_mutation()?;
-        let outcome = self.storage.write_body(request.id, &request.expected, &request.body, now);
+        let outcome = self
+            .storage
+            .write_body(request.id, &request.expected, &request.body, now);
         let note = self.mutation_result(outcome)?;
         let changed = request.expected != note.version;
         let receipt = SaveBodyReceipt {
@@ -358,7 +446,12 @@ impl Lifecycle {
         Ok(self.finish(receipt, next, changed))
     }
 
-    pub(crate) fn pin(&mut self, id: NoteId, expected: &NoteVersion, pinned: bool) -> Result<MutationReceipt<VersionedNote>, CoreError> {
+    pub(crate) fn pin(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        pinned: bool,
+    ) -> Result<MutationReceipt<VersionedNote>, CoreError> {
         let next = self.prepare_mutation()?;
         let outcome = self.storage.set_pinned(id, expected, pinned);
         let note = self.mutation_result(outcome)?;
@@ -366,7 +459,12 @@ impl Lifecycle {
         Ok(self.finish(note, next, changed))
     }
 
-    pub(crate) fn move_note(&mut self, id: NoteId, expected: &NoteVersion, folder: FolderId) -> Result<MutationReceipt<VersionedNote>, CoreError> {
+    pub(crate) fn move_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        folder: FolderId,
+    ) -> Result<MutationReceipt<VersionedNote>, CoreError> {
         let next = self.prepare_mutation()?;
         let outcome = self.storage.move_note(id, expected, folder);
         let note = self.mutation_result(outcome)?;
@@ -374,15 +472,27 @@ impl Lifecycle {
         Ok(self.finish(note, next, changed))
     }
 
-    pub(crate) fn create_folder(&mut self, parent: Option<FolderId>, name: &str, now: Timestamp) -> Result<MutationReceipt<FolderInfo>, CoreError> {
+    pub(crate) fn create_folder(
+        &mut self,
+        parent: Option<FolderId>,
+        name: &str,
+        now: Timestamp,
+    ) -> Result<MutationReceipt<FolderInfo>, CoreError> {
         let name = FolderName::new(name)?;
         let next = self.prepare_mutation()?;
-        let outcome = self.storage.create_folder(parent, FolderId::generate()?, name, now);
+        let outcome = self
+            .storage
+            .create_folder(parent, FolderId::generate()?, name, now);
         let folder = self.mutation_result(outcome)?;
         Ok(self.finish(folder, next, true))
     }
 
-    pub(crate) fn rename_folder(&mut self, id: FolderId, expected: &FolderVersion, name: &str) -> Result<MutationReceipt<FolderInfo>, CoreError> {
+    pub(crate) fn rename_folder(
+        &mut self,
+        id: FolderId,
+        expected: &FolderVersion,
+        name: &str,
+    ) -> Result<MutationReceipt<FolderInfo>, CoreError> {
         let name = FolderName::new(name)?;
         let next = self.prepare_mutation()?;
         let outcome = self.storage.rename_folder(id, expected, name);
@@ -391,7 +501,12 @@ impl Lifecycle {
         Ok(self.finish(folder, next, changed))
     }
 
-    pub(crate) fn move_folder(&mut self, id: FolderId, expected: &FolderVersion, parent: Option<FolderId>) -> Result<MutationReceipt<FolderInfo>, CoreError> {
+    pub(crate) fn move_folder(
+        &mut self,
+        id: FolderId,
+        expected: &FolderVersion,
+        parent: Option<FolderId>,
+    ) -> Result<MutationReceipt<FolderInfo>, CoreError> {
         let next = self.prepare_mutation()?;
         let outcome = self.storage.move_folder(id, expected, parent);
         let folder = self.mutation_result(outcome)?;
@@ -403,12 +518,23 @@ impl Lifecycle {
         self.storage.read_settings()
     }
 
-    pub(crate) fn patch_settings(&mut self, patch: SettingsPatch) -> Result<AppSettings, CoreError> {
+    pub(crate) fn patch_settings(
+        &mut self,
+        patch: SettingsPatch,
+    ) -> Result<AppSettings, CoreError> {
         let mut settings = self.storage.read_settings()?;
-        if let Some(theme) = patch.theme { settings.theme = theme; }
-        if let Some(locale) = patch.locale { settings.locale = locale; }
-        if let Some(mode) = patch.editor_mode { settings.editor_mode = mode; }
-        if let Some(enabled) = patch.shell_search_enabled { settings.shell_search_enabled = enabled; }
+        if let Some(theme) = patch.theme {
+            settings.theme = theme;
+        }
+        if let Some(locale) = patch.locale {
+            settings.locale = locale;
+        }
+        if let Some(mode) = patch.editor_mode {
+            settings.editor_mode = mode;
+        }
+        if let Some(enabled) = patch.shell_search_enabled {
+            settings.shell_search_enabled = enabled;
+        }
         self.storage.write_settings(&settings)?;
         Ok(settings)
     }
@@ -433,7 +559,8 @@ impl Lifecycle {
         let snapshots = view.notes.values().cloned().collect::<Vec<_>>();
         let generation = self.generation;
         self.index_ok = false;
-        self.index.rebuild(root, generation, generation, &snapshots)?;
+        self.index
+            .rebuild(root, generation, generation, &snapshots)?;
         self.index_ok = true;
         Ok(self.index_status())
     }
@@ -445,7 +572,13 @@ impl Lifecycle {
         now: Timestamp,
     ) -> Result<MutationReceipt<ImportReport>, CoreError> {
         let next = self.prepare_mutation()?;
-        if !self.view()?.scan.folders.iter().any(|item| item.id == folder) {
+        if !self
+            .view()?
+            .scan
+            .folders
+            .iter()
+            .any(|item| item.id == folder)
+        {
             return Err(error(ErrorCode::NotFound));
         }
         let mut items = Vec::with_capacity(sources.len());
@@ -456,7 +589,8 @@ impl Lifecycle {
                 Err(error(ErrorCode::RecoveryRequired))
             } else {
                 NoteId::generate().map_err(CoreError::from).and_then(|id| {
-                    self.storage.import_note(&source, folder, id, preserve_tags, now)
+                    self.storage
+                        .import_note(&source, folder, id, preserve_tags, now)
                         .map(|note| note.note.id)
                 })
             };
@@ -486,7 +620,8 @@ impl Lifecycle {
         include_metadata: bool,
         authorization: &ExportAuthorization,
     ) -> Result<ExportReceipt, CoreError> {
-        self.storage.export_note(id, expected, destination, include_metadata, authorization)
+        self.storage
+            .export_note(id, expected, destination, include_metadata, authorization)
     }
 
     pub(crate) fn export_body(
@@ -497,5 +632,4 @@ impl Lifecycle {
     ) -> Result<ExportReceipt, CoreError> {
         self.storage.export_body(body, destination, authorization)
     }
-
 }

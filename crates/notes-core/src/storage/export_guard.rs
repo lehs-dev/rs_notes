@@ -145,7 +145,9 @@ pub(crate) fn publish(
                 return Err(failure(ErrorCode::ConfirmationStale));
             }
             WriteExpectation::Replace(
-                checked.existing.ok_or_else(|| failure(ErrorCode::ConfirmationStale))?,
+                checked
+                    .existing
+                    .ok_or_else(|| failure(ErrorCode::ConfirmationStale))?,
             )
         }
     };
@@ -259,21 +261,38 @@ mod tests {
         let path = fixture.0.join("result.md");
         fs::write(&path, b"old").unwrap();
         let prior = inspect_direct(&path, &[]).unwrap().observation();
-        let result = publish(&path, &[], &ExportAuthorization::Confirmed(prior), b"new", |stage| {
-            if stage == WriteStage::BeforeRename {
-                Err(io::Error::other("synthetic prepublication fault"))
-            } else { Ok(()) }
-        });
+        let result = publish(
+            &path,
+            &[],
+            &ExportAuthorization::Confirmed(prior),
+            b"new",
+            |stage| {
+                if stage == WriteStage::BeforeRename {
+                    Err(io::Error::other("synthetic prepublication fault"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
         assert!(matches!(result, Err(error) if error.effect == Effect::NoChange));
         assert_eq!(fs::read(&path).unwrap(), b"old");
         let prior = inspect_direct(&path, &[]).unwrap().observation();
-        let result = publish(&path, &[], &ExportAuthorization::Confirmed(prior), b"new", |stage| {
-            if stage == WriteStage::BeforeDirectorySync {
-                Err(io::Error::other("synthetic postpublication fault"))
-            } else { Ok(()) }
-        });
-        assert!(matches!(result, Err(error) if error.code == ErrorCode::OutcomeUncertain && error.effect == Effect::Unknown));
+        let result = publish(
+            &path,
+            &[],
+            &ExportAuthorization::Confirmed(prior),
+            b"new",
+            |stage| {
+                if stage == WriteStage::BeforeDirectorySync {
+                    Err(io::Error::other("synthetic postpublication fault"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(
+            matches!(result, Err(error) if error.code == ErrorCode::OutcomeUncertain && error.effect == Effect::Unknown)
+        );
         assert_eq!(fs::read(&path).unwrap(), b"new");
     }
-
 }

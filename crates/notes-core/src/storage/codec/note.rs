@@ -126,8 +126,12 @@ impl NoteDocument {
         let text = utf8(bytes)?;
         let mut body = text;
         let mut tags = Vec::new();
-        if text.strip_prefix('\u{feff}').unwrap_or(text)
-            .split_inclusive('\n').next().is_some_and(delimiter)
+        if text
+            .strip_prefix('\u{feff}')
+            .unwrap_or(text)
+            .split_inclusive('\n')
+            .next()
+            .is_some_and(delimiter)
         {
             // Opening YAML delimiters are ambiguous with Markdown thematic
             // breaks. Treat them as metadata only if a complete bounded
@@ -136,16 +140,21 @@ impl NoteDocument {
                 let metadata = yaml::parse(header)?;
                 if metadata.contains_key("schema_version") || metadata.contains_key("id") {
                     let old_id = yaml::string(&metadata, "id")?
-                        .parse::<NoteId>().map_err(|_| invalid())?;
+                        .parse::<NoteId>()
+                        .map_err(|_| invalid())?;
                     let old = Self::parse(bytes, old_id)?;
                     body = tail;
                     if preserve_tags {
                         tags = old.tags;
                     }
                 } else if preserve_tags && let Some(value) = metadata.get("tags") {
-                    let Value::Sequence(values) = value else { return Err(invalid()); };
+                    let Value::Sequence(values) = value else {
+                        return Err(invalid());
+                    };
                     for value in values {
-                        let Value::String(value) = value else { return Err(invalid()); };
+                        let Value::String(value) = value else {
+                            return Err(invalid());
+                        };
                         if value.is_empty() || value.chars().any(char::is_control) {
                             return Err(invalid());
                         }
@@ -162,7 +171,10 @@ impl NoteDocument {
             return Ok(fresh);
         }
         let mut metadata = fresh.metadata;
-        metadata.insert("tags".into(), Value::Sequence(tags.into_iter().map(Value::String).collect()));
+        metadata.insert(
+            "tags".into(),
+            Value::Sequence(tags.into_iter().map(Value::String).collect()),
+        );
         Self::rewrite(metadata, id, body)
     }
 
