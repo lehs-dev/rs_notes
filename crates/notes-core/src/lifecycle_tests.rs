@@ -609,7 +609,12 @@ mod fake_storage {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
-        fn execute_batch(&mut self, _: crate::ports::storage::BatchAction, _: &[AffectedVersion], _: Timestamp) -> Result<OperationReport, CoreError> {
+        fn execute_batch(
+            &mut self,
+            _: crate::ports::storage::BatchAction,
+            _: &[AffectedVersion],
+            _: Timestamp,
+        ) -> Result<OperationReport, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
@@ -1028,13 +1033,29 @@ fn destructive_plans_reject_changed_generation_and_trash_manifest() {
 fn folder_batch_trashes_known_notes_then_restores_to_default_and_expiry_is_exact() {
     let fixture = Fixture::new();
     let mut service = fixture.indexed_service();
-    let opened = service.open(&fixture.0.join("library"), OpenMode::CreateEmpty, now()).unwrap();
+    let opened = service
+        .open(&fixture.0.join("library"), OpenMode::CreateEmpty, now())
+        .unwrap();
     let default = opened.value.default_folder_id;
     let parent = service.create_folder(None, "Parent", now()).unwrap().value;
-    let child = service.create_folder(Some(parent.id), "Child", now()).unwrap().value;
-    let a = service.create_note(parent.id, "parent body", now()).unwrap().value;
-    let b = service.create_note(child.id, "child body", now()).unwrap().value;
-    let plan = service.plan_destructive(DestructiveIntent::DeleteFolder { id: parent.id, expected: parent.version.clone() }).unwrap();
+    let child = service
+        .create_folder(Some(parent.id), "Child", now())
+        .unwrap()
+        .value;
+    let a = service
+        .create_note(parent.id, "parent body", now())
+        .unwrap()
+        .value;
+    let b = service
+        .create_note(child.id, "child body", now())
+        .unwrap()
+        .value;
+    let plan = service
+        .plan_destructive(DestructiveIntent::DeleteFolder {
+            id: parent.id,
+            expected: parent.version.clone(),
+        })
+        .unwrap();
     assert_eq!((plan.note_count, plan.folder_count), (2, 2));
     let result = service.execute_destructive(&plan, now()).unwrap();
     assert_eq!(result.value.state, OperationState::Complete);
@@ -1043,19 +1064,46 @@ fn folder_batch_trashes_known_notes_then_restores_to_default_and_expiry_is_exact
     let catalog = service.catalog().unwrap();
     assert_eq!(catalog.folders.len(), 1);
     assert_eq!(catalog.trash_total, 2);
-    let current = service.read_note(a.note.id, NoteLocationKind::Trash).unwrap();
+    let current = service
+        .read_note(a.note.id, NoteLocationKind::Trash)
+        .unwrap();
     let restored = service.restore_note(a.note.id, &current.version).unwrap();
     assert_eq!(restored.value.actual_folder, default);
     assert!(restored.value.used_fallback);
     assert_eq!(restored.value.note.note.body, a.note.body);
     let early = "2027-01-03T23:59:59.999Z".parse().unwrap();
     let exact = "2027-01-04T00:00:00Z".parse().unwrap();
-    assert!(service.cleanup_expired(early, true).unwrap().value.completed.is_empty());
-    assert!(service.cleanup_expired(exact, false).unwrap().value.completed.is_empty());
+    assert!(
+        service
+            .cleanup_expired(early, true)
+            .unwrap()
+            .value
+            .completed
+            .is_empty()
+    );
+    assert!(
+        service
+            .cleanup_expired(exact, false)
+            .unwrap()
+            .value
+            .completed
+            .is_empty()
+    );
     let receipt = service.cleanup_expired(exact, true).unwrap();
     assert_eq!(receipt.value.completed, vec![AffectedItem::Note(b.note.id)]);
-    assert!(service.read_note(b.note.id, NoteLocationKind::Trash).is_err());
-    assert_eq!(service.read_note(a.note.id, NoteLocationKind::Active).unwrap().note.body, a.note.body);
+    assert!(
+        service
+            .read_note(b.note.id, NoteLocationKind::Trash)
+            .is_err()
+    );
+    assert_eq!(
+        service
+            .read_note(a.note.id, NoteLocationKind::Active)
+            .unwrap()
+            .note
+            .body,
+        a.note.body
+    );
 }
 
 #[test]
@@ -1063,15 +1111,28 @@ fn blocked_folder_batch_preserves_unknown_content_and_recovers_on_reopen() {
     let fixture = Fixture::new();
     let mut service = fixture.indexed_service();
     let library = fixture.0.join("library");
-    service.open(&library, OpenMode::CreateEmpty, now()).unwrap();
+    service
+        .open(&library, OpenMode::CreateEmpty, now())
+        .unwrap();
     let parent = service.create_folder(None, "Folder", now()).unwrap().value;
     let note = service.create_note(parent.id, "body", now()).unwrap().value;
-    let unknown = library.join("folders").join(parent.id.to_string()).join("unknown.txt");
+    let unknown = library
+        .join("folders")
+        .join(parent.id.to_string())
+        .join("unknown.txt");
     fs::write(&unknown, b"external bytes").unwrap();
-    let plan = service.plan_destructive(DestructiveIntent::DeleteFolder { id: parent.id, expected: parent.version.clone() }).unwrap();
+    let plan = service
+        .plan_destructive(DestructiveIntent::DeleteFolder {
+            id: parent.id,
+            expected: parent.version.clone(),
+        })
+        .unwrap();
     let result = service.execute_destructive(&plan, now()).unwrap();
     assert_eq!(result.value.state, OperationState::RecoveryRequired);
-    assert_eq!(result.value.completed, vec![AffectedItem::Note(note.note.id)]);
+    assert_eq!(
+        result.value.completed,
+        vec![AffectedItem::Note(note.note.id)]
+    );
     assert_eq!(result.value.pending, vec![AffectedItem::Folder(parent.id)]);
     assert_eq!(fs::read(&unknown).unwrap(), b"external bytes");
     assert_eq!(service.index_status(), IndexStatus::Unavailable);
@@ -1083,12 +1144,22 @@ fn blocked_folder_batch_preserves_unknown_content_and_recovers_on_reopen() {
     fs::rename(&unknown, fixture.0.join("external/unknown.txt")).unwrap();
     service.open(&library, OpenMode::Existing, now()).unwrap();
     assert_eq!(service.catalog().unwrap().folders.len(), 1);
-    let trashed = service.read_note(note.note.id, NoteLocationKind::Trash).unwrap();
+    let trashed = service
+        .read_note(note.note.id, NoteLocationKind::Trash)
+        .unwrap();
     assert_eq!(trashed.note.body, note.note.body);
-    assert_eq!(fs::read(fixture.0.join("external/unknown.txt")).unwrap(), b"external bytes");
-    let plan = service.plan_destructive(DestructiveIntent::EmptyTrash).unwrap();
+    assert_eq!(
+        fs::read(fixture.0.join("external/unknown.txt")).unwrap(),
+        b"external bytes"
+    );
+    let plan = service
+        .plan_destructive(DestructiveIntent::EmptyTrash)
+        .unwrap();
     let result = service.execute_destructive(&plan, now()).unwrap();
     assert_eq!(result.value.state, OperationState::Complete);
-    assert_eq!(result.value.completed, vec![AffectedItem::Note(note.note.id)]);
+    assert_eq!(
+        result.value.completed,
+        vec![AffectedItem::Note(note.note.id)]
+    );
     assert!(service.list_trash().unwrap().1.is_empty());
 }

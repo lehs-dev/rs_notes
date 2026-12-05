@@ -9,11 +9,12 @@ use super::{
 };
 use crate::{
     api::{
-        AffectedIdentity, AffectedVersion, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning,
-        DestructiveIntent, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportDraftSource,
-        ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, ImportItem, ImportReport,
-        IndexStatus, LibraryIssue, ListScope, MutationReceipt, NoteId, NoteList, NoteLocation,
-        NoteLocationKind, NoteSummary, NoteVersion, OpenMode, OperationId, OperationReport, OperationState, ProjectionGeneration,
+        AffectedIdentity, AffectedVersion, AppSettings, CatalogGeneration, CatalogSnapshot,
+        CoreError, CoreWarning, DestructiveIntent, DraftGeneration, DraftSnapshot, Effect,
+        ErrorCode, ExportDraftSource, ExportReceipt, FolderId, FolderInfo, FolderName,
+        FolderVersion, ImportItem, ImportReport, IndexStatus, LibraryIssue, ListScope,
+        MutationReceipt, NoteId, NoteList, NoteLocation, NoteLocationKind, NoteSummary,
+        NoteVersion, OpenMode, OperationId, OperationReport, OperationState, ProjectionGeneration,
         RecoveryDraft, RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion,
         RestoreReceipt, SaveBodyReceipt, SaveBodyRequest, SearchQuery, SearchResults,
         SettingsPatch, SortDirection, SortField, SortSpec, Timestamp, TrashInfo, VersionedNote,
@@ -689,17 +690,34 @@ impl Lifecycle {
     }
 
     /// Called only with an already consumed, validated runtime token.
-    pub(crate) fn execute_destructive(&mut self, plan: &PlannedAction, now: Timestamp) -> Result<MutationReceipt<OperationReport>, CoreError> {
+    pub(crate) fn execute_destructive(
+        &mut self,
+        plan: &PlannedAction,
+        now: Timestamp,
+    ) -> Result<MutationReceipt<OperationReport>, CoreError> {
         self.revalidate_destructive(plan)?;
         match &plan.intent {
-            DestructiveIntent::TrashNote { id, .. } => self.execute_batch(BatchAction::TrashNote(*id), &plan.affected, now),
-            DestructiveIntent::PurgeNote { id, .. } => self.execute_batch(BatchAction::PurgeNote(*id), &plan.affected, now),
-            DestructiveIntent::DeleteFolder { id, .. } => self.execute_batch(BatchAction::DeleteFolder(*id), &plan.affected, now),
-            DestructiveIntent::EmptyTrash => self.execute_batch(BatchAction::EmptyTrash, &plan.affected, now),
+            DestructiveIntent::TrashNote { id, .. } => {
+                self.execute_batch(BatchAction::TrashNote(*id), &plan.affected, now)
+            }
+            DestructiveIntent::PurgeNote { id, .. } => {
+                self.execute_batch(BatchAction::PurgeNote(*id), &plan.affected, now)
+            }
+            DestructiveIntent::DeleteFolder { id, .. } => {
+                self.execute_batch(BatchAction::DeleteFolder(*id), &plan.affected, now)
+            }
+            DestructiveIntent::EmptyTrash => {
+                self.execute_batch(BatchAction::EmptyTrash, &plan.affected, now)
+            }
         }
     }
 
-    fn execute_batch(&mut self, action: BatchAction, affected: &[AffectedVersion], now: Timestamp) -> Result<MutationReceipt<OperationReport>, CoreError> {
+    fn execute_batch(
+        &mut self,
+        action: BatchAction,
+        affected: &[AffectedVersion],
+        now: Timestamp,
+    ) -> Result<MutationReceipt<OperationReport>, CoreError> {
         let next = self.prepare_mutation()?;
         let outcome = self.storage.execute_batch(action, affected, now);
         let report = self.mutation_result(outcome)?;
@@ -712,10 +730,13 @@ impl Lifecycle {
             return Ok(MutationReceipt {
                 value: report,
                 catalog_generation: self.generation,
-                warnings: vec![index_warning(), CoreWarning {
-                    code: WarningCode::RecoverableIssue,
-                    context: Default::default(),
-                }],
+                warnings: vec![
+                    index_warning(),
+                    CoreWarning {
+                        code: WarningCode::RecoverableIssue,
+                        context: Default::default(),
+                    },
+                ],
             });
         }
         let changed = !report.completed.is_empty();
@@ -724,7 +745,11 @@ impl Lifecycle {
 
     /// Runtime supplies a trusted clock sample; an observed discontinuity
     /// skips all automatic destructive work rather than expiring by guess.
-    pub(crate) fn cleanup_expired(&mut self, now: Timestamp, clock_trusted: bool) -> Result<MutationReceipt<OperationReport>, CoreError> {
+    pub(crate) fn cleanup_expired(
+        &mut self,
+        now: Timestamp,
+        clock_trusted: bool,
+    ) -> Result<MutationReceipt<OperationReport>, CoreError> {
         self.refresh()?;
         let scan = &self.view()?.scan;
         let mut affected = Vec::new();
@@ -735,7 +760,10 @@ impl Lifecycle {
                     skipped_clock = true;
                 }
                 if destructive::eligible(trash.deleted_at, now, clock_trusted) {
-                    affected.push(AffectedVersion::Note { id: note.id, version: note.version.clone() });
+                    affected.push(AffectedVersion::Note {
+                        id: note.id,
+                        version: note.version.clone(),
+                    });
                 }
             }
         }
@@ -745,7 +773,13 @@ impl Lifecycle {
         });
         let mut receipt = if affected.is_empty() {
             MutationReceipt {
-                value: OperationReport { operation_id: OperationId::generate()?, state: OperationState::Complete, completed: Vec::new(), pending: Vec::new(), failures: Vec::new() },
+                value: OperationReport {
+                    operation_id: OperationId::generate()?,
+                    state: OperationState::Complete,
+                    completed: Vec::new(),
+                    pending: Vec::new(),
+                    failures: Vec::new(),
+                },
                 catalog_generation: self.generation,
                 warnings: Vec::new(),
             }
@@ -753,7 +787,10 @@ impl Lifecycle {
             self.execute_batch(BatchAction::Expired, &affected, now)?
         };
         if skipped_clock {
-            receipt.warnings.push(CoreWarning { code: WarningCode::RecoverableIssue, context: Default::default() });
+            receipt.warnings.push(CoreWarning {
+                code: WarningCode::RecoverableIssue,
+                context: Default::default(),
+            });
         }
         Ok(receipt)
     }

@@ -756,7 +756,14 @@ fn replay_with_completion(
     })
 }
 
-fn replay(root: &Dir, journal: &Dir, lock: &StableLock, record: Record, stamp: FileStamp, fault: impl FnMut(Point) -> io::Result<()>) -> Result<(), CoreError> {
+fn replay(
+    root: &Dir,
+    journal: &Dir,
+    lock: &StableLock,
+    record: Record,
+    stamp: FileStamp,
+    fault: impl FnMut(Point) -> io::Result<()>,
+) -> Result<(), CoreError> {
     replay_with_completion(root, journal, lock, record, stamp, fault, || Ok(()))
 }
 
@@ -858,7 +865,13 @@ fn prepare_trash(
     })
 }
 
-pub(crate) fn trash_note(library: &mut LockedLibrary, id: NoteId, expected: &NoteVersion, now: Timestamp, fault: impl FnMut(Point) -> io::Result<()>) -> Result<VersionedNote, CoreError> {
+pub(crate) fn trash_note(
+    library: &mut LockedLibrary,
+    id: NoteId,
+    expected: &NoteVersion,
+    now: Timestamp,
+    fault: impl FnMut(Point) -> io::Result<()>,
+) -> Result<VersionedNote, CoreError> {
     library.scan_committed()?;
     library.catalog.ensure_writable()?;
     let record = prepare_trash(library, id, expected, now)?;
@@ -1002,7 +1015,12 @@ fn prepare_purge(
     })
 }
 
-pub(crate) fn purge_note(library: &mut LockedLibrary, id: NoteId, expected: &NoteVersion, fault: impl FnMut(Point) -> io::Result<()>) -> Result<(), CoreError> {
+pub(crate) fn purge_note(
+    library: &mut LockedLibrary,
+    id: NoteId,
+    expected: &NoteVersion,
+    fault: impl FnMut(Point) -> io::Result<()>,
+) -> Result<(), CoreError> {
     library.scan_committed()?;
     library.catalog.ensure_writable()?;
     let record = prepare_purge(library, id, expected)?;
