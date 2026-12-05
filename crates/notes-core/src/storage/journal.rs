@@ -274,14 +274,14 @@ impl InitRecord {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InitPoint {
-    AfterControl,
-    AfterIntent,
-    AfterStageCreate,
-    AfterPrepared,
-    AfterMove(u8),
-    AfterProgress(u8),
-    AfterStageRemoval,
-    AfterJournalRemoval,
+    Control,
+    Intent,
+    StageCreate,
+    Prepared,
+    Move(u8),
+    Progress(u8),
+    StageRemoval,
+    JournalRemoval,
 }
 
 pub(crate) struct LockedLibrary {
@@ -292,6 +292,18 @@ pub(crate) struct LockedLibrary {
 
 impl LockedLibrary {
     pub(crate) fn check_lock(&self) -> Result<(), CoreError> {
+        self.lock.check()
+    }
+
+    pub(crate) fn recover_pending(&mut self) -> Result<(), CoreError> {
+        self.lock.check()?;
+        let control = self.root.child(&Name::new(".rs-notes")?)?;
+        let journal = control.child(&Name::new("journal")?)?;
+        self.catalog = if let Some((record, stamp)) = load_record(&journal)? {
+            replay(&self.root, &journal, &self.lock, record, stamp, |_| Ok(())).map_err(partial)?
+        } else {
+            Catalog::scan(&self.root)?
+        };
         self.lock.check()
     }
 }
@@ -410,7 +422,7 @@ fn prepare(
         return Err(blocked());
     }
     let stage = journal.create_child(&record.stage_name()?)?;
-    fault(InitPoint::AfterStageCreate).map_err(io_error)?;
+    fault(InitPoint::StageCreate).map_err(io_error)?;
     let folders = stage.create_child(&Name::new("folders")?)?;
     let default = folders.create_child(&Name::new(record.default_folder.to_string())?)?;
     let trash = stage.create_child(&Name::new("trash")?)?;
@@ -444,7 +456,7 @@ fn prepare(
     });
     validate_places(root, journal, record)?;
     let stamp = save_record(journal, record, WriteExpectation::Replace(stamp))?;
-    fault(InitPoint::AfterPrepared).map_err(io_error)?;
+    fault(InitPoint::Prepared).map_err(io_error)?;
     Ok(stamp)
 }
 
@@ -631,7 +643,7 @@ fn replay(
                 )?;
                 move_directory(stage, &name, &child, root, &name)?;
             }
-            fault(InitPoint::AfterMove((index + 1) as u8)).map_err(io_error)?;
+            fault(InitPoint::Move((index + 1) as u8)).map_err(io_error)?;
         }
         sync_object(root, index, &record)?;
         if let Some(stage) = &stage {
@@ -642,7 +654,7 @@ fn replay(
         if record.progress < progress {
             record.progress = progress;
             stamp = save_record(journal, &record, WriteExpectation::Replace(stamp))?;
-            fault(InitPoint::AfterProgress(progress)).map_err(io_error)?;
+            fault(InitPoint::Progress(progress)).map_err(io_error)?;
         }
     }
     let (stage, places) = validate_places(root, journal, &record)?;
@@ -654,10 +666,10 @@ fn replay(
     lock.check()?;
     if let Some(stage) = stage {
         remove_stage(journal, &stage, &record)?;
-        fault(InitPoint::AfterStageRemoval).map_err(io_error)?;
+        fault(InitPoint::StageRemoval).map_err(io_error)?;
     }
     remove_verified(journal, &record.name()?, &stamp)?;
-    fault(InitPoint::AfterJournalRemoval).map_err(io_error)?;
+    fault(InitPoint::JournalRemoval).map_err(io_error)?;
     lock.check()?;
     Ok(catalog)
 }
@@ -683,10 +695,10 @@ pub(crate) fn initialize_empty(
     let result = (|| {
         let lock = StableLock::acquire(&control)?;
         let journal = control.create_child(&Name::new("journal")?)?;
-        fault(InitPoint::AfterControl).map_err(io_error)?;
+        fault(InitPoint::Control).map_err(io_error)?;
         only_names(root, &[".rs-notes"])?;
         let stamp = save_record(&journal, &record, WriteExpectation::NoReplace)?;
-        fault(InitPoint::AfterIntent).map_err(io_error)?;
+        fault(InitPoint::Intent).map_err(io_error)?;
         let catalog = replay(root, &journal, &lock, record, stamp, fault)?;
         Ok(LockedLibrary {
             root: root.clone(),
@@ -809,7 +821,7 @@ mod tests {
         let fixture = Fixture::new();
         let root = fixture.root();
         let result = initialize_empty(&root, now(), |point| {
-            if point == InitPoint::AfterStageCreate {
+            if point == InitPoint::StageCreate {
                 Err(io::Error::other("stop"))
             } else {
                 Ok(())
@@ -829,7 +841,7 @@ mod tests {
         let fixture = Fixture::new();
         let root = fixture.root();
         let result = initialize_empty(&root, now(), |point| {
-            if point == InitPoint::AfterMove(1) {
+            if point == InitPoint::Move(1) {
                 stdfs::create_dir(root.native_path().join("trash"))?;
                 stdfs::write(root.native_path().join("trash/unknown"), b"keep")?;
                 return Err(io::Error::other("stop"));
@@ -850,18 +862,18 @@ mod tests {
     #[test]
     fn process_kill_at_init_boundaries_resumes_or_blocks_without_guessing() {
         for point in [
-            InitPoint::AfterControl,
-            InitPoint::AfterIntent,
-            InitPoint::AfterStageCreate,
-            InitPoint::AfterPrepared,
-            InitPoint::AfterMove(1),
-            InitPoint::AfterProgress(1),
-            InitPoint::AfterMove(2),
-            InitPoint::AfterProgress(2),
-            InitPoint::AfterMove(3),
-            InitPoint::AfterProgress(3),
-            InitPoint::AfterStageRemoval,
-            InitPoint::AfterJournalRemoval,
+            InitPoint::Control,
+            InitPoint::Intent,
+            InitPoint::StageCreate,
+            InitPoint::Prepared,
+            InitPoint::Move(1),
+            InitPoint::Progress(1),
+            InitPoint::Move(2),
+            InitPoint::Progress(2),
+            InitPoint::Move(3),
+            InitPoint::Progress(3),
+            InitPoint::StageRemoval,
+            InitPoint::JournalRemoval,
         ] {
             let fixture = Fixture::new();
             let mut child = Command::new(env::current_exe().unwrap())
@@ -888,7 +900,7 @@ mod tests {
             child.kill().unwrap();
             assert_eq!(child.wait().unwrap().signal(), Some(9));
             let root = fixture.root();
-            if matches!(point, InitPoint::AfterControl | InitPoint::AfterStageCreate) {
+            if matches!(point, InitPoint::Control | InitPoint::StageCreate) {
                 assert!(
                     matches!(open_existing(&root), Err(error) if error.code == ErrorCode::RecoveryRequired)
                 );

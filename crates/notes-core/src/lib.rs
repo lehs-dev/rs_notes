@@ -18,3 +18,7 @@ mod markdown;
     reason = "CORE-003 owns the tested storage foundation; CORE-004 adds production consumers"
 )]
 mod storage;
+
+// Private shared port boundary; runtime composition and services arrive later.
+#[allow(dead_code, reason = "CORE-004 owns the storage port; consumers arrive in CORE-007/009")]
+mod ports;

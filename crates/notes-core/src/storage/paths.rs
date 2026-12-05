@@ -36,7 +36,7 @@ impl Name {
     }
 }
 
-fn absolute_components(path: &Path) -> Result<Vec<Name>, CoreError> {
+pub(super) fn absolute_components(path: &Path) -> Result<Vec<Name>, CoreError> {
     if !path.is_absolute() {
         return Err(failure(ErrorCode::InvalidPath));
     }
@@ -46,6 +46,14 @@ fn absolute_components(path: &Path) -> Result<Vec<Name>, CoreError> {
         .filter(|part| !part.is_empty())
         .map(|part| Name::new(OsStr::from_bytes(part)))
         .collect()
+}
+
+pub(super) fn normalized_absolute(path: &Path) -> Result<PathBuf, CoreError> {
+    let names = absolute_components(path)?;
+    if names.is_empty() { return Err(failure(ErrorCode::InvalidPath)); }
+    let mut normalized = PathBuf::from("/");
+    for name in names { normalized.push(name.as_os_str()); }
+    Ok(normalized)
 }
 
 /// No environment mutation. Invalid/relative XDG entries use the standard

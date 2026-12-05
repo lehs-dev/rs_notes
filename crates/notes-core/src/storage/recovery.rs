@@ -332,7 +332,7 @@ fn child_private(parent: &Dir, name: &Name, create: bool) -> Result<Dir, CoreErr
     Ok(child)
 }
 
-fn private_file(dir: &Dir, name: &Name) -> Result<Option<FileSnapshot>, CoreError> {
+pub(super) fn private_file(dir: &Dir, name: &Name) -> Result<Option<FileSnapshot>, CoreError> {
     let Some((_held, stat)) = dir.entry(name)? else {
         return Ok(None);
     };
