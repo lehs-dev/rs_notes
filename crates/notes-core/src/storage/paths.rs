@@ -425,3 +425,27 @@ pub(super) fn open_regular(
     dir.revalidate()?;
     Ok(Some((fd, observed)))
 }
+
+pub(crate) fn ensure_private_root(path: &Path) -> Result<Dir, CoreError> {
+    let components = absolute_components(path)?;
+    if components.is_empty() {
+        return Err(failure(ErrorCode::InvalidPath));
+    }
+    let mut prefix = PathBuf::from("/");
+    for name in components {
+        let parent = prefix.clone();
+        prefix.push(name.as_os_str());
+        match Dir::open_root(&prefix) {
+            Ok(_) => {}
+            Err(error) if error.code == ErrorCode::NotFound => {
+                // An absent top-level system directory is not ours to create.
+                let parent = Dir::open_root(&parent)?;
+                parent.create_child(&name)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let dir = Dir::open_root(path)?;
+    dir.require_private()?;
+    Ok(dir)
+}

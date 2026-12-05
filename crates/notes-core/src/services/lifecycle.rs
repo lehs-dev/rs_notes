@@ -913,4 +913,13 @@ impl Lifecycle {
     ) -> Result<ExportReceipt, CoreError> {
         recovery::export_draft(self.storage.as_ref(), source, destination, authorization)
     }
+    /// Settle already-admitted journal work before dropping authority.
+    /// A blocked intent stays on disk with its evidence intact.
+    pub(crate) fn settle_shutdown(&mut self, active: bool) -> Result<(), CoreError> {
+        if active {
+            self.storage.recover()?;
+        }
+        Ok(())
+    }
+
 }
