@@ -92,7 +92,9 @@ mod tests {
     use crate::api::{FolderId, NoteId, NoteSnapshot, NoteVersion, QueryGeneration, Revision};
 
     fn note(id: u8, location: NoteLocation, body: &str) -> VersionedNote {
-        let id: NoteId = format!("00000000-0000-4000-8000-{id:012x}").parse().unwrap();
+        let id: NoteId = format!("00000000-0000-4000-8000-{id:012x}")
+            .parse()
+            .unwrap();
         let revision = Revision::of_bytes(body.as_bytes());
         let time = "2026-01-01T00:00:00Z".parse().unwrap();
         VersionedNote {
@@ -135,7 +137,12 @@ mod tests {
         assert_eq!(result.hits[1].note_id, notes[0].note.id);
         assert_eq!(result.catalog_generation.get(), 9);
         assert_eq!(result.generation.get(), 7);
-        assert!(result.hits.iter().all(|hit| hit.highlight_ranges.is_empty()));
+        assert!(
+            result
+                .hits
+                .iter()
+                .all(|hit| hit.highlight_ranges.is_empty())
+        );
     }
 
     #[test]

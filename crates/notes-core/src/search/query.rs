@@ -39,8 +39,7 @@ pub(super) fn checked_text(text: &str) -> Result<String, CoreError> {
 pub(crate) fn compile_match(text: &str) -> Result<Option<String>, CoreError> {
     let normalized = checked_text(text)?;
     let mut terms = Vec::new();
-    let mut segments = normalized.split('"');
-    for (index, segment) in segments.by_ref().enumerate() {
+    for (index, segment) in normalized.split('"').enumerate() {
         let phrase = index % 2 == 1;
         let tokens = segment
             .split(|ch: char| !ch.is_alphanumeric())
@@ -65,7 +64,7 @@ pub(crate) fn compile_match(text: &str) -> Result<Option<String>, CoreError> {
             return Err(invalid_query());
         }
     }
-    if normalized.bytes().filter(|byte| *byte == b'"').count() % 2 != 0 {
+    if !normalized.bytes().filter(|byte| *byte == b'"').count().is_multiple_of(2) {
         return Err(invalid_query());
     }
     Ok((!terms.is_empty()).then(|| terms.join(" AND ")))
@@ -77,7 +76,10 @@ mod tests {
 
     #[test]
     fn vietnamese_and_casefold_are_search_only() {
-        assert_eq!(normalize("Đặng ĐIỆN thoại Straße"), "dang dien thoai strasse");
+        assert_eq!(
+            normalize("Đặng ĐIỆN thoại Straße"),
+            "dang dien thoai strasse"
+        );
         assert_eq!(normalize("a\u{0301}"), "a");
     }
 
