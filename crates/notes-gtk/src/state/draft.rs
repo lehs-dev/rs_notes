@@ -4,7 +4,7 @@
 
 use notes_core::{
     api::*,
-    editor::{CoordinateSpace, EditOperation, EditRequest, EditorSession, Selection},
+    editor::{ClipboardPayload, CoordinateSpace, EditOperation, EditRequest, EditorSession, EditorSnapshot, Selection},
 };
 use std::time::{Duration, Instant};
 
@@ -292,6 +292,43 @@ impl Draft {
             self.recovery_error = None;
         }
         Ok(())
+    }
+
+    pub(crate) fn editor_snapshot(&self) -> EditorSnapshot {
+        self.editor.snapshot()
+    }
+
+    pub(crate) fn edit_operation(&mut self, displayed: &str, anchor: i32, focus: i32, operation: EditOperation, now: Instant) -> Result<(), ErrorCode> {
+        let snapshot = self.editor.snapshot();
+        if self.worker_failed || crate::editor::visible(&snapshot) != displayed { return Err(ErrorCode::StaleProjection); }
+        let selection = crate::editor::selection(&snapshot, anchor, focus).ok_or(ErrorCode::InvalidSelection)?;
+        let receipt = self.editor.apply(EditRequest {
+            expected_generation: snapshot.generation,
+            expected_projection: snapshot.projection.as_ref().map(|p| p.generation),
+            selection, operation,
+        }).map_err(|error| error.code)?;
+        if receipt.changed { self.schedule.edit(now); self.recovery_error = None; }
+        Ok(())
+    }
+
+    pub(crate) fn set_mode(&mut self, mode: EditorMode, anchor: i32, focus: i32) -> Result<(), ErrorCode> {
+        let snapshot = self.editor.snapshot();
+        let selection = crate::editor::selection(&snapshot, anchor, focus).ok_or(ErrorCode::InvalidSelection)?;
+        self.editor.set_selection(selection).map_err(|error| error.code)?;
+        self.editor.set_mode(mode).map_err(|error| error.code)?;
+        Ok(())
+    }
+
+    pub(crate) fn history(&mut self, redo: bool, now: Instant) -> Result<(), ErrorCode> {
+        let receipt = if redo { self.editor.redo() } else { self.editor.undo() }.map_err(|error| error.code)?;
+        if receipt.changed { self.schedule.edit(now); self.recovery_error = None; }
+        Ok(())
+    }
+
+    pub(crate) fn copy_selection(&self, anchor: i32, focus: i32) -> Result<ClipboardPayload, ErrorCode> {
+        let snapshot = self.editor.snapshot();
+        let selection = crate::editor::selection(&snapshot, anchor, focus).ok_or(ErrorCode::InvalidSelection)?;
+        self.editor.copy(selection).map_err(|error| error.code)
     }
 
     pub(crate) fn retry(&mut self) {

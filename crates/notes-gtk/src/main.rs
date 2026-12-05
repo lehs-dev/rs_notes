@@ -3,6 +3,7 @@
 use adw::prelude::*;
 
 mod bridge;
+mod editor;
 mod i18n;
 mod recovery_view;
 mod state;
