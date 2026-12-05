@@ -176,6 +176,50 @@ fn derive(text: &str) -> DerivedText {
     }
 }
 
+// Comrak may decode ASCII punctuation escapes in a text span. Validate the
+// exact transformation rather than guessing a byte offset for decoded text.
+fn escaped_segments(raw: &str, visible: &str) -> Option<Vec<(ByteRange, ByteRange)>> {
+    let mut decoded = String::with_capacity(raw.len());
+    let mut chars = raw.char_indices().peekable();
+    let mut segments: Vec<(ByteRange, ByteRange)> = Vec::new();
+    let mut escaped = false;
+    while let Some((start, ch)) = chars.next() {
+        let visible_start = decoded.len();
+        let value = if ch == '\\'
+            && chars
+                .peek()
+                .is_some_and(|(_, ch)| ch.is_ascii_punctuation())
+        {
+            escaped = true;
+            chars.next()?.1
+        } else {
+            ch
+        };
+        decoded.push(value);
+        let end = chars.peek().map_or(raw.len(), |(offset, _)| *offset);
+        let source = ByteRange { start, end };
+        let text = ByteRange {
+            start: visible_start,
+            end: decoded.len(),
+        };
+        if let Some((previous_raw, previous_text)) = segments.last_mut()
+            && previous_raw.end == source.start
+            && previous_text.end == text.start
+            && previous_raw.end - previous_raw.start == previous_text.end - previous_text.start
+            && source.end - source.start == text.end - text.start
+        {
+            previous_raw.end = source.end;
+            previous_text.end = text.end;
+        } else {
+            segments.push((source, text));
+            if segments.len() > MAX_NODES {
+                return None;
+            }
+        }
+    }
+    (escaped && decoded == visible).then_some(segments)
+}
+
 struct Walk<'a> {
     source: &'a str,
     lines: LineIndex,
@@ -211,6 +255,29 @@ impl Walk<'_> {
             {
                 self.last_source_end = range.end;
                 SourceRepresentation::Source(range)
+            }
+            Some(range) if range.start >= self.last_source_end => {
+                if let Some(segments) = escaped_segments(&self.source[range.start..range.end], text)
+                {
+                    // Every decoded escape maps to its full raw token; ordinary
+                    // neighboring UTF-8 bytes remain independently editable.
+                    for (raw, visible) in segments {
+                        self.mapping.push(SourceMapEntry {
+                            visible: ByteRange {
+                                start: start + visible.start,
+                                end: start + visible.end,
+                            },
+                            representation: SourceRepresentation::Source(ByteRange {
+                                start: range.start + raw.start,
+                                end: range.start + raw.end,
+                            }),
+                        });
+                    }
+                    self.last_source_end = range.end;
+                    return;
+                }
+                self.fail_mapping(SourceOnlyReason::AmbiguousMapping);
+                SourceRepresentation::Generated
             }
             Some(_) => {
                 self.fail_mapping(SourceOnlyReason::AmbiguousMapping);
@@ -249,7 +316,11 @@ impl Walk<'_> {
         }
         let id = NodeId(self.nodes as u64);
         let data = node.data();
-        let span = self.span(data.sourcepos);
+        let span = match &data.value {
+            NodeValue::SoftBreak => self.lines.break_range(self.source, data.sourcepos, false),
+            NodeValue::LineBreak => self.lines.break_range(self.source, data.sourcepos, true),
+            _ => self.span(data.sourcepos),
+        };
         if !inherited_protection {
             match span {
                 Some(range)
@@ -330,7 +401,27 @@ impl Walk<'_> {
                 self.append(&code.literal, if opaque { None } else { content });
             }
             NodeValue::CodeBlock(code) => self.append(&code.literal, None),
-            NodeValue::SoftBreak | NodeValue::LineBreak => self.append("\n", None),
+            NodeValue::SoftBreak | NodeValue::LineBreak => {
+                if let Some(range) =
+                    span.filter(|range| !opaque && range.start >= self.last_source_end)
+                {
+                    let start = self.text.len();
+                    self.text.push('\n');
+                    self.mapping.push(SourceMapEntry {
+                        visible: ByteRange {
+                            start,
+                            end: self.text.len(),
+                        },
+                        representation: SourceRepresentation::Source(range),
+                    });
+                    self.last_source_end = range.end;
+                } else {
+                    if !opaque {
+                        self.fail_mapping(SourceOnlyReason::AmbiguousMapping);
+                    }
+                    self.append("\n", None);
+                }
+            }
             NodeValue::HtmlBlock(_)
             | NodeValue::HtmlInline(_)
             | NodeValue::ThematicBreak(_)
