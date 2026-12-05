@@ -468,6 +468,7 @@ mod fake_storage {
                 updated_at: note.note.updated_at,
                 pinned: note.note.pinned,
                 tags: note.note.tags.clone(),
+                trash: None,
             }],
             issues: Vec::new(),
         }
@@ -900,4 +901,35 @@ fn failed_recovery_cleanup_warns_but_does_not_undo_durable_save() {
     assert!(receipt.warnings.iter().any(|warning| warning.code == WarningCode::RecoverySnapshotFailed));
     assert_eq!(service.read_note(note.note.id, NoteLocationKind::Active).unwrap().note.body, draft.body);
     assert_eq!(fs::read_to_string(&record).unwrap(), changed);
+}
+
+#[test]
+fn destructive_plans_reject_changed_generation_and_trash_manifest() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let opened = service.open(&fixture.0.join("library"), OpenMode::CreateEmpty, now()).unwrap();
+    let folder = opened.value.default_folder_id;
+    let note = service.create_note(folder, "body", now()).unwrap().value;
+    let plan = service.plan_destructive(DestructiveIntent::TrashNote { id: note.note.id, expected: note.version.clone() }).unwrap();
+    assert_eq!(plan.note_count, 1);
+    assert_eq!(plan.folder_count, 0);
+    assert!(!plan.irreversible);
+    service.revalidate_destructive(&plan).unwrap();
+    let pinned = service.pin(note.note.id, &note.version, true).unwrap().value;
+    assert!(matches!(service.revalidate_destructive(&plan), Err(error) if error.code == ErrorCode::ConfirmationStale));
+    let trash = service.trash_note(note.note.id, &pinned.version, now()).unwrap().value;
+    let (_, entries) = service.list_trash().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].version, trash.version);
+    assert_eq!(entries[0].expires_at, "2027-01-04T00:00:00Z".parse().unwrap());
+    let purge = service.plan_destructive(DestructiveIntent::PurgeNote { id: note.note.id, expected: trash.version.clone() }).unwrap();
+    assert!(purge.irreversible);
+    service.revalidate_destructive(&purge).unwrap();
+    let path = fixture.0.join("library/trash").join(note.note.id.to_string()).join("entry.toml");
+    let old = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{old}\n# changed\n")).unwrap();
+    assert!(matches!(service.revalidate_destructive(&purge), Err(error) if error.code == ErrorCode::ConfirmationStale));
+    let catalog = service.catalog().unwrap();
+    let default = catalog.folders.iter().find(|item| item.id == folder).unwrap();
+    assert!(matches!(service.plan_destructive(DestructiveIntent::DeleteFolder { id: folder, expected: default.version.clone() }), Err(error) if error.code == ErrorCode::ProtectedFolder));
 }

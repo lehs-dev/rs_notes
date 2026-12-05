@@ -3,17 +3,17 @@
 //! composes the two private ports. A durable storage receipt is never
 //! rolled back or turned into a failed save by derived-index errors.
 
-use super::recovery::{self, RecoveryStreams};
+use super::{destructive::{self, PlannedAction}, recovery::{self, RecoveryStreams}};
 use crate::{
     api::{
         AffectedIdentity, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning,
-        DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportDraftSource, ExportReceipt,
+        DestructiveIntent, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportDraftSource, ExportReceipt,
         FolderId, FolderInfo, FolderName, FolderVersion, ImportItem, ImportReport, IndexStatus,
         LibraryIssue, ListScope, MutationReceipt, NoteId, NoteList, NoteLocation, NoteLocationKind,
         NoteSummary, NoteVersion, OpenMode, OperationState, ProjectionGeneration, RecoveryDraft,
         RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt, SaveBodyReceipt,
         SaveBodyRequest, SearchQuery, SearchResults, SettingsPatch, SortDirection, SortField,
-        SortSpec, Timestamp, VersionedNote, WarningCode, validate_body,
+        SortSpec, Timestamp, TrashInfo, VersionedNote, WarningCode, validate_body,
     },
     markdown::{self, DerivedText},
     ports::{
@@ -671,6 +671,41 @@ impl Lifecycle {
     ) -> Result<ExportReceipt, CoreError> {
         self.storage.export_body(body, destination, authorization)
     }
+    pub(crate) fn plan_destructive(&mut self, intent: DestructiveIntent) -> Result<PlannedAction, CoreError> {
+        self.refresh()?;
+        destructive::plan(&self.view()?.scan, self.generation, intent)
+    }
+
+    pub(crate) fn revalidate_destructive(&mut self, plan: &PlannedAction) -> Result<(), CoreError> {
+        self.refresh()?;
+        plan.revalidate(&self.view()?.scan, self.generation)
+    }
+
+    pub(crate) fn list_trash(&mut self) -> Result<(CatalogGeneration, Vec<TrashInfo>), CoreError> {
+        self.refresh()?;
+        let generation = self.generation;
+        let headers = self.view()?.scan.notes.clone();
+        let mut entries = Vec::new();
+        for header in headers {
+            if header.location != NoteLocation::Trash {
+                continue;
+            }
+            let metadata = header.trash.ok_or_else(|| error(ErrorCode::InternalInvariant))?;
+            let note = self.storage.read_note(header.id, Some(&header.version))?;
+            let text = derived(&note.note.body)?;
+            entries.push(TrashInfo {
+                note_id: header.id,
+                title: text.title,
+                deleted_at: metadata.deleted_at,
+                original_folder_id: metadata.original_folder_id,
+                expires_at: destructive::expires_at(metadata.deleted_at)?,
+                version: note.version,
+            });
+        }
+        entries.sort_by_key(|entry| (std::cmp::Reverse(entry.deleted_at), entry.note_id));
+        Ok((generation, entries))
+    }
+
     /// Only the destructive plan executor may call this worker-side seam.
     pub(crate) fn trash_note(
         &mut self,

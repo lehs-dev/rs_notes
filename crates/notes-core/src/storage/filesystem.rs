@@ -25,7 +25,7 @@ use crate::{
         validate_body,
     },
     ports::storage::{
-        ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort,
+        ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort, TrashMetadata,
     },
 };
 use rustix::fs::{self, OFlags};
@@ -155,6 +155,7 @@ fn scan_view(library: &LockedLibrary) -> LibraryScan {
                 updated_at: record.updated_at,
                 pinned: record.pinned,
                 tags: record.tags.clone(),
+                trash: record.trash.as_ref().map(|manifest| TrashMetadata { original_folder_id: manifest.original_folder_id, deleted_at: manifest.deleted_at }),
             }
         })
         .collect();

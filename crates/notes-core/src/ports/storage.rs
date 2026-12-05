@@ -20,6 +20,13 @@ pub(crate) struct NoteHeader {
     pub(crate) updated_at: Timestamp,
     pub(crate) pinned: bool,
     pub(crate) tags: Vec<String>,
+    pub(crate) trash: Option<TrashMetadata>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TrashMetadata {
+    pub(crate) original_folder_id: FolderId,
+    pub(crate) deleted_at: Timestamp,
 }
 
 #[derive(Clone)]

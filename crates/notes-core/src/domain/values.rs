@@ -80,6 +80,15 @@ impl Timestamp {
         )
     }
 
+    /// Checked wall-clock arithmetic for retention and plan expiry.
+    /// Not a monotonic clock or an authorization source.
+    pub(crate) fn checked_add_seconds(self, seconds: i64) -> Result<Self, ValidationError> {
+        let value = self.0.checked_add(time::Duration::seconds(seconds))
+            .filter(|value| (0..=9999).contains(&value.year()))
+            .ok_or(ValidationError::InvalidTimestamp)?;
+        Ok(Self(value))
+    }
+
     /// Prevents local body edits from decreasing a previously committed timestamp.
     pub fn nondecreasing(self, previous: Self) -> Self {
         self.max(previous)
