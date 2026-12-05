@@ -389,38 +389,77 @@ mod tests {
         let received = std::rc::Rc::new(std::cell::Cell::new(None));
         let action = received.clone();
         assert!(anchors.install(&view, &snapshot, None, move |value| action.set(Some(value))));
-        assert_eq!(buffer.char_count(), visible(&snapshot).chars().count() as i32 + 2);
-        assert_eq!(anchors.logical(&buffer, buffer.char_count()), Some(visible(&snapshot).chars().count() as i32));
+        assert_eq!(
+            buffer.char_count(),
+            visible(&snapshot).chars().count() as i32 + 2
+        );
+        assert_eq!(
+            anchors.logical(&buffer, buffer.char_count()),
+            Some(visible(&snapshot).chars().count() as i32)
+        );
         assert!(anchors.deletion(&buffer, 0, buffer.char_count()).is_none());
         assert!(received.get().is_none());
         anchors.activate_first_for_fixture(&buffer);
-        let action = received.get().expect("native checkbox emits one task action");
-        assert_eq!(Some(action.projection), snapshot.projection.as_ref().map(|p| p.generation));
-        let receipt = task_session.apply(EditRequest {
-            expected_generation: snapshot.generation,
-            expected_projection: Some(action.projection),
-            selection: selection(&snapshot, action.offset, action.offset).unwrap(),
-            operation: EditOperation::ToggleTask { node_id: action.id },
-        }).ok().unwrap();
+        let action = received
+            .get()
+            .expect("native checkbox emits one task action");
+        assert_eq!(
+            Some(action.projection),
+            snapshot.projection.as_ref().map(|p| p.generation)
+        );
+        let receipt = task_session
+            .apply(EditRequest {
+                expected_generation: snapshot.generation,
+                expected_projection: Some(action.projection),
+                selection: selection(&snapshot, action.offset, action.offset).unwrap(),
+                operation: EditOperation::ToggleTask { node_id: action.id },
+            })
+            .ok()
+            .unwrap();
         assert_eq!(receipt.snapshot.body, "- [x] first\n- [x] second\n");
         anchors.clear(&buffer);
-        assert_eq!(buffer.char_count(), visible(&snapshot).chars().count() as i32);
+        assert_eq!(
+            buffer.char_count(),
+            visible(&snapshot).chars().count() as i32
+        );
         assert!(render(&buffer, &receipt.snapshot));
-        assert_eq!(task_session.undo().ok().unwrap().snapshot.body, snapshot.body);
+        assert_eq!(
+            task_session.undo().ok().unwrap().snapshot.body,
+            snapshot.body
+        );
 
         let clipboard = view.clipboard();
-        copy_payload(&clipboard, notes_core::editor::ClipboardPayload {
-            plain: "đ😀".into(), markdown: Some("**đ😀**".into()), sanitized_html: None,
-        }, false).unwrap();
+        copy_payload(
+            &clipboard,
+            notes_core::editor::ClipboardPayload {
+                plain: "đ😀".into(),
+                markdown: Some("**đ😀**".into()),
+                sanitized_html: None,
+            },
+            false,
+        )
+        .unwrap();
         let context = gtk::glib::MainContext::default();
-        assert_eq!(context.block_on(paste::read(clipboard.clone(), paste::PasteMode::Standard)).unwrap(), ("**đ😀**".into(), true));
-        assert_eq!(context.block_on(paste::read(clipboard, paste::PasteMode::Plain)).unwrap(), ("đ😀".into(), false));
+        assert_eq!(
+            context
+                .block_on(paste::read(clipboard.clone(), paste::PasteMode::Standard))
+                .unwrap(),
+            ("**đ😀**".into(), true)
+        );
+        assert_eq!(
+            context
+                .block_on(paste::read(clipboard, paste::PasteMode::Plain))
+                .unwrap(),
+            ("đ😀".into(), false)
+        );
 
         // Preliminary native timings only: report, do not assert a release
         // performance threshold from a synthetic unpresented TextView.
         let long_body = "alpha beta Tiếng Việt 😀 gamma delta. ".repeat(2500);
         let start = std::time::Instant::now();
-        let mut long = EditorSession::open(long_body.clone(), EditorMode::Rich).ok().unwrap();
+        let mut long = EditorSession::open(long_body.clone(), EditorMode::Rich)
+            .ok()
+            .unwrap();
         let snapshot = long.snapshot();
         assert_eq!(snapshot.mode, EditorMode::Rich);
         assert!(render(&buffer, &snapshot));
@@ -429,17 +468,23 @@ mod tests {
         for _ in 0..8 {
             let start = std::time::Instant::now();
             let snapshot = long.snapshot();
-            let receipt = long.apply(EditRequest {
-                expected_generation: snapshot.generation,
-                expected_projection: snapshot.projection.as_ref().map(|p| p.generation),
-                selection: selection(&snapshot, 1, 1).unwrap(),
-                operation: EditOperation::InsertText { text: "x".into() },
-            }).ok().unwrap();
+            let receipt = long
+                .apply(EditRequest {
+                    expected_generation: snapshot.generation,
+                    expected_projection: snapshot.projection.as_ref().map(|p| p.generation),
+                    selection: selection(&snapshot, 1, 1).unwrap(),
+                    operation: EditOperation::InsertText { text: "x".into() },
+                })
+                .ok()
+                .unwrap();
             assert!(receipt.changed);
             assert!(render(&buffer, &receipt.snapshot));
             samples.push(start.elapsed().as_secs_f64() * 1000.0);
         }
-        eprintln!("CORE012 native synthetic long note bytes={} open_render_ms={open_ms:.3} edit_render_ms={samples:?}", long_body.len());
+        eprintln!(
+            "CORE012 native synthetic long note bytes={} open_render_ms={open_ms:.3} edit_render_ms={samples:?}",
+            long_body.len()
+        );
         eprintln!(
             "CORE012 native buffer tags, Unicode selection, history, clipboard MIME and no-edit source roundtrip verified"
         );

@@ -101,14 +101,27 @@ fn native_offset(positions: &[i32], logical: i32) -> Option<i32> {
 impl Anchors {
     pub(crate) fn missing_tasks(&self, snapshot: &EditorSnapshot) -> bool {
         fn count(nodes: &[DocumentNode]) -> usize {
-            nodes.iter().map(|node| usize::from(matches!(node.kind, NodeKind::ListItem { task: Some(_) })) + count(&node.children)).sum()
+            nodes
+                .iter()
+                .map(|node| {
+                    usize::from(matches!(node.kind, NodeKind::ListItem { task: Some(_) }))
+                        + count(&node.children)
+                })
+                .sum()
         }
-        snapshot.projection.as_ref().is_some_and(|projection| count(&projection.blocks) != self.entries.len())
+        snapshot
+            .projection
+            .as_ref()
+            .is_some_and(|projection| count(&projection.blocks) != self.entries.len())
     }
 
     #[cfg(test)]
     pub(super) fn activate_first_for_fixture(&self, buffer: &gtk::TextBuffer) {
-        let entry = self.entries.iter().min_by_key(|entry| buffer.iter_at_child_anchor(&entry.anchor).offset()).unwrap();
+        let entry = self
+            .entries
+            .iter()
+            .min_by_key(|entry| buffer.iter_at_child_anchor(&entry.anchor).offset())
+            .unwrap();
         entry.button.set_active(!entry.button.is_active());
     }
 

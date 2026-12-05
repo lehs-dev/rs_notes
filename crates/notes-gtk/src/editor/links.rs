@@ -5,12 +5,21 @@
 use super::{PaintMap, char_byte, visible};
 use notes_core::editor::{DocumentNode, EditorSnapshot, NodeKind};
 
-pub(crate) fn link_at(snapshot: &EditorSnapshot, anchor: i32, focus: i32) -> Option<(String, String)> {
+pub(crate) fn link_at(
+    snapshot: &EditorSnapshot,
+    anchor: i32,
+    focus: i32,
+) -> Option<(String, String)> {
     let text = visible(snapshot);
     let start = char_byte(text, anchor.min(focus))?;
     let end = char_byte(text, anchor.max(focus))?;
     let map = PaintMap::new(snapshot);
-    fn walk(nodes: &[DocumentNode], map: &PaintMap, start: usize, end: usize) -> Option<(String, usize, usize)> {
+    fn walk(
+        nodes: &[DocumentNode],
+        map: &PaintMap,
+        start: usize,
+        end: usize,
+    ) -> Option<(String, usize, usize)> {
         for node in nodes {
             if let NodeKind::Link { target } = &node.kind {
                 let spans = map.visible_spans(node.source).collect::<Vec<_>>();

@@ -398,8 +398,12 @@ impl Shell {
         self.paint_find(None);
         if self.input_blocked {
             self.tell(&tr("Source projection mismatch; canonical draft retained."));
-        } else if self.draft.as_ref().is_some_and(|draft| draft.mode() == EditorMode::Rich && self.anchors.missing_tasks(&draft.editor_snapshot())) {
-            self.tell(&tr("Some checklist items cannot be mapped safely; use Source mode for those items."));
+        } else if self.draft.as_ref().is_some_and(|draft| {
+            draft.mode() == EditorMode::Rich && self.anchors.missing_tasks(&draft.editor_snapshot())
+        }) {
+            self.tell(&tr(
+                "Some checklist items cannot be mapped safely; use Source mode for those items.",
+            ));
         }
     }
 
