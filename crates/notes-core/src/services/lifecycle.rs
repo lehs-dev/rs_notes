@@ -3,17 +3,21 @@
 //! composes the two private ports. A durable storage receipt is never
 //! rolled back or turned into a failed save by derived-index errors.
 
-use super::{destructive::{self, PlannedAction}, recovery::{self, RecoveryStreams}};
+use super::{
+    destructive::{self, PlannedAction},
+    recovery::{self, RecoveryStreams},
+};
 use crate::{
     api::{
         AffectedIdentity, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning,
-        DestructiveIntent, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportDraftSource, ExportReceipt,
-        FolderId, FolderInfo, FolderName, FolderVersion, ImportItem, ImportReport, IndexStatus,
-        LibraryIssue, ListScope, MutationReceipt, NoteId, NoteList, NoteLocation, NoteLocationKind,
-        NoteSummary, NoteVersion, OpenMode, OperationState, ProjectionGeneration, RecoveryDraft,
-        RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt, SaveBodyReceipt,
-        SaveBodyRequest, SearchQuery, SearchResults, SettingsPatch, SortDirection, SortField,
-        SortSpec, Timestamp, TrashInfo, VersionedNote, WarningCode, validate_body,
+        DestructiveIntent, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportDraftSource,
+        ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, ImportItem, ImportReport,
+        IndexStatus, LibraryIssue, ListScope, MutationReceipt, NoteId, NoteList, NoteLocation,
+        NoteLocationKind, NoteSummary, NoteVersion, OpenMode, OperationState, ProjectionGeneration,
+        RecoveryDraft, RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion,
+        RestoreReceipt, SaveBodyReceipt, SaveBodyRequest, SearchQuery, SearchResults,
+        SettingsPatch, SortDirection, SortField, SortSpec, Timestamp, TrashInfo, VersionedNote,
+        WarningCode, validate_body,
     },
     markdown::{self, DerivedText},
     ports::{
@@ -671,7 +675,10 @@ impl Lifecycle {
     ) -> Result<ExportReceipt, CoreError> {
         self.storage.export_body(body, destination, authorization)
     }
-    pub(crate) fn plan_destructive(&mut self, intent: DestructiveIntent) -> Result<PlannedAction, CoreError> {
+    pub(crate) fn plan_destructive(
+        &mut self,
+        intent: DestructiveIntent,
+    ) -> Result<PlannedAction, CoreError> {
         self.refresh()?;
         destructive::plan(&self.view()?.scan, self.generation, intent)
     }
@@ -690,7 +697,9 @@ impl Lifecycle {
             if header.location != NoteLocation::Trash {
                 continue;
             }
-            let metadata = header.trash.ok_or_else(|| error(ErrorCode::InternalInvariant))?;
+            let metadata = header
+                .trash
+                .ok_or_else(|| error(ErrorCode::InternalInvariant))?;
             let note = self.storage.read_note(header.id, Some(&header.version))?;
             let text = derived(&note.note.body)?;
             entries.push(TrashInfo {
@@ -742,7 +751,11 @@ impl Lifecycle {
     }
 
     /// Only the confirmed or expiry-validated executor may call this.
-    pub(crate) fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<MutationReceipt<()>, CoreError> {
+    pub(crate) fn purge_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+    ) -> Result<MutationReceipt<()>, CoreError> {
         let next = self.prepare_mutation()?;
         let outcome = self.storage.purge_note(id, expected);
         self.mutation_result(outcome)?;

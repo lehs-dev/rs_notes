@@ -285,7 +285,8 @@ impl Catalog {
             } else {
                 (None, None)
             };
-            let version = NoteVersion::from_verified_parts(document.revision, location, path_identity);
+            let version =
+                NoteVersion::from_verified_parts(document.revision, location, path_identity);
             Ok::<_, CoreError>(NoteRecord {
                 directory: dir.clone(),
                 name,

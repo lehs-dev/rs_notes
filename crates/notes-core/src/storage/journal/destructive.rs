@@ -5,16 +5,25 @@
 //! An unbound stage or inconsistent evidence blocks without guessing.
 
 use super::{
-    Evidence, LockedLibrary, StableLock, blocked, optional_child, partial, publish,
-    required, subset_names,
+    Evidence, LockedLibrary, StableLock, blocked, optional_child, partial, publish, required,
+    subset_names,
 };
 use crate::{
-    api::{CoreError, ErrorCode, FolderId, LibraryId, NoteId, NoteLocation, NoteVersion,
-        OperationId, Timestamp, VersionedNote},
+    api::{
+        CoreError, ErrorCode, FolderId, LibraryId, NoteId, NoteLocation, NoteVersion, OperationId,
+        Timestamp, VersionedNote,
+    },
     storage::{
-        atomic::{FileSnapshot, FileStamp, WriteExpectation, inspect, move_directory, move_file, remove_verified},
-        codec::{invalid, manifests::{FolderManifest, LibraryManifest, TrashManifest}, note::NoteDocument,
-            record::{exact_keys, field, object, parse_id}},
+        atomic::{
+            FileSnapshot, FileStamp, WriteExpectation, inspect, move_directory, move_file,
+            remove_verified,
+        },
+        codec::{
+            invalid,
+            manifests::{FolderManifest, LibraryManifest, TrashManifest},
+            note::NoteDocument,
+            record::{exact_keys, field, object, parse_id},
+        },
         failure, io_error, os_error,
         paths::{Dir, Name, open_regular},
         recovery::Origin,
@@ -98,8 +107,19 @@ impl Record {
 
     fn manifest_bytes(&self) -> Result<Vec<u8>, CoreError> {
         let folder = *self.folder_path.last().ok_or_else(blocked)?;
-        let path = self.folder_path.iter().map(ToString::to_string).collect::<Vec<_>>().join("/");
-        TrashManifest::create(self.note, folder, self.deleted_at, &format!("folders/{path}/{}.md", self.note))?.bytes()
+        let path = self
+            .folder_path
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("/");
+        TrashManifest::create(
+            self.note,
+            folder,
+            self.deleted_at,
+            &format!("folders/{path}/{}.md", self.note),
+        )?
+        .bytes()
     }
 
     fn bytes(&self) -> Result<Vec<u8>, CoreError> {
@@ -110,23 +130,59 @@ impl Record {
             ("origin".into(), Value::Table(self.origin.table())),
             ("library_id".into(), Value::String(self.library.to_string())),
             ("note_id".into(), Value::String(self.note.to_string())),
-            ("folder_path".into(), Value::Array(self.folder_path.iter().map(|id| Value::String(id.to_string())).collect())),
+            (
+                "folder_path".into(),
+                Value::Array(
+                    self.folder_path
+                        .iter()
+                        .map(|id| Value::String(id.to_string()))
+                        .collect(),
+                ),
+            ),
             ("folder".into(), Value::Table(self.folder.table())),
             ("trash".into(), Value::Table(self.trash.table())),
             ("note_file".into(), Value::Table(self.note_file.table())),
-            ("entry".into(), Value::Table(self.entry.map(EntryEvidence::table).unwrap_or_default())),
-            ("deleted_at".into(), Value::String(self.deleted_at.to_rfc3339())),
+            (
+                "entry".into(),
+                Value::Table(self.entry.map(EntryEvidence::table).unwrap_or_default()),
+            ),
+            (
+                "deleted_at".into(),
+                Value::String(self.deleted_at.to_rfc3339()),
+            ),
             ("progress".into(), Value::Integer(i64::from(self.progress))),
         ]);
-        toml::to_string(&table).map(String::into_bytes).map_err(|_| invalid())
+        toml::to_string(&table)
+            .map(String::into_bytes)
+            .map_err(|_| invalid())
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, CoreError> {
         if bytes.len() > 1024 * 1024 {
             return Err(invalid());
         }
-        let table = std::str::from_utf8(bytes).map_err(|_| invalid())?.parse::<Table>().map_err(|_| invalid())?;
-        exact_keys(&table, &["schema_version", "type", "operation_id", "origin", "library_id", "note_id", "folder_path", "folder", "trash", "note_file", "entry", "deleted_at", "progress"])?;
+        let table = std::str::from_utf8(bytes)
+            .map_err(|_| invalid())?
+            .parse::<Table>()
+            .map_err(|_| invalid())?;
+        exact_keys(
+            &table,
+            &[
+                "schema_version",
+                "type",
+                "operation_id",
+                "origin",
+                "library_id",
+                "note_id",
+                "folder_path",
+                "folder",
+                "trash",
+                "note_file",
+                "entry",
+                "deleted_at",
+                "progress",
+            ],
+        )?;
         if table.get("schema_version").and_then(Value::as_integer) != Some(1) {
             return Err(failure(ErrorCode::UnsupportedSchema));
         }
@@ -136,15 +192,34 @@ impl Record {
             "purge-note" => Kind::Purge,
             _ => return Err(blocked()),
         };
-        let folder_path = table.get("folder_path").and_then(Value::as_array).ok_or_else(invalid)?
-            .iter().map(|value| parse_id::<FolderId>(value.as_str().ok_or_else(invalid)?))
+        let folder_path = table
+            .get("folder_path")
+            .and_then(Value::as_array)
+            .ok_or_else(invalid)?
+            .iter()
+            .map(|value| parse_id::<FolderId>(value.as_str().ok_or_else(invalid)?))
             .collect::<Result<Vec<_>, _>>()?;
         if folder_path.is_empty() || folder_path.len() > 128 {
             return Err(invalid());
         }
-        let progress = table.get("progress").and_then(Value::as_integer).and_then(|n| u8::try_from(n).ok()).filter(|n| *n <= match kind { Kind::Trash => 2, Kind::Restore => 3, Kind::Purge => 4 }).ok_or_else(invalid)?;
+        let progress = table
+            .get("progress")
+            .and_then(Value::as_integer)
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| {
+                *n <= match kind {
+                    Kind::Trash => 2,
+                    Kind::Restore => 3,
+                    Kind::Purge => 4,
+                }
+            })
+            .ok_or_else(invalid)?;
         let entry_table = object(&table, "entry")?;
-        let entry = if entry_table.is_empty() { None } else { Some(EntryEvidence::parse(entry_table)?) };
+        let entry = if entry_table.is_empty() {
+            None
+        } else {
+            Some(EntryEvidence::parse(entry_table)?)
+        };
         if entry.is_none() && (kind != Kind::Trash || progress != 0) {
             return Err(invalid());
         }
@@ -159,14 +234,17 @@ impl Record {
             trash: Evidence::parse(object(&table, "trash")?, false)?,
             note_file: Evidence::parse(object(&table, "note_file")?, true)?,
             entry,
-            deleted_at: field(&table, "deleted_at")?.parse().map_err(|_| invalid())?,
+            deleted_at: field(&table, "deleted_at")?
+                .parse()
+                .map_err(|_| invalid())?,
             progress,
         })
     }
 }
 
 fn journal(root: &Dir) -> Result<Dir, CoreError> {
-    root.child(&Name::new(".rs-notes")?)?.child(&Name::new("journal")?)
+    root.child(&Name::new(".rs-notes")?)?
+        .child(&Name::new("journal")?)
 }
 
 fn load(dir: &Dir) -> Result<Option<(Record, FileStamp)>, CoreError> {
@@ -174,8 +252,13 @@ fn load(dir: &Dir) -> Result<Option<(Record, FileStamp)>, CoreError> {
         .map(|file| Ok::<_, CoreError>((Record::parse(&file.bytes)?, file.stamp)))
         .transpose()?;
     for name in dir.names()? {
-        if name.as_os_str().to_str().is_some_and(|name| name.starts_with(STAGE_PREFIX))
-            && found.as_ref().is_none_or(|(record, _)| record.kind == Kind::Restore || record.stage_name().ok().as_ref() != Some(&name))
+        if name
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name.starts_with(STAGE_PREFIX))
+            && found.as_ref().is_none_or(|(record, _)| {
+                record.kind == Kind::Restore || record.stage_name().ok().as_ref() != Some(&name)
+            })
         {
             return Err(blocked());
         }
@@ -198,8 +281,13 @@ fn open_folder(root: &Dir, path: &[FolderId]) -> Result<Dir, CoreError> {
 
 fn folder_path(root: &Dir, dir: &Dir) -> Result<Vec<FolderId>, CoreError> {
     let path = dir.native_path();
-    let relative = path.strip_prefix(root.native_path().join("folders")).map_err(|_| blocked())?;
-    let ids = relative.components().map(|part| parse_id::<FolderId>(part.as_os_str().to_str().ok_or_else(blocked)?)).collect::<Result<Vec<_>, _>>()?;
+    let relative = path
+        .strip_prefix(root.native_path().join("folders"))
+        .map_err(|_| blocked())?;
+    let ids = relative
+        .components()
+        .map(|part| parse_id::<FolderId>(part.as_os_str().to_str().ok_or_else(blocked)?))
+        .collect::<Result<Vec<_>, _>>()?;
     if ids.is_empty() || ids.len() > 128 || open_folder(root, &ids)?.identity() != dir.identity() {
         return Err(blocked());
     }
@@ -208,7 +296,8 @@ fn folder_path(root: &Dir, dir: &Dir) -> Result<Vec<FolderId>, CoreError> {
 
 fn parents(root: &Dir, record: &Record) -> Result<(Dir, Dir), CoreError> {
     if Origin::capture(root)? != record.origin
-        || LibraryManifest::parse(&required(root, &Name::new("library.toml")?)?.bytes)?.id != record.library
+        || LibraryManifest::parse(&required(root, &Name::new("library.toml")?)?.bytes)?.id
+            != record.library
     {
         return Err(blocked());
     }
@@ -220,9 +309,16 @@ fn parents(root: &Dir, record: &Record) -> Result<(Dir, Dir), CoreError> {
     Ok((folder, trash))
 }
 
-fn exact_file(dir: &Dir, name: &Name, expected: Evidence) -> Result<Option<FileSnapshot>, CoreError> {
+fn exact_file(
+    dir: &Dir,
+    name: &Name,
+    expected: Evidence,
+) -> Result<Option<FileSnapshot>, CoreError> {
     let file = inspect(dir, name)?;
-    if file.as_ref().is_some_and(|file| !expected.matches_file(file)) {
+    if file
+        .as_ref()
+        .is_some_and(|file| !expected.matches_file(file))
+    {
         return Err(blocked());
     }
     Ok(file)
@@ -285,10 +381,20 @@ fn ensure_intent(journal: &Dir, stamp: &FileStamp) -> Result<(), CoreError> {
 }
 
 fn persist(journal: &Dir, record: &Record, stamp: &FileStamp) -> Result<FileStamp, CoreError> {
-    publish(journal, &Name::new(INTENT)?, &record.bytes()?, WriteExpectation::Replace(stamp.clone()))
+    publish(
+        journal,
+        &Name::new(INTENT)?,
+        &record.bytes()?,
+        WriteExpectation::Replace(stamp.clone()),
+    )
 }
 
-fn advance(journal: &Dir, record: &mut Record, stamp: &mut FileStamp, step: u8) -> Result<(), CoreError> {
+fn advance(
+    journal: &Dir,
+    record: &mut Record,
+    stamp: &mut FileStamp,
+    step: u8,
+) -> Result<(), CoreError> {
     if record.progress < step {
         record.progress = step;
         *stamp = persist(journal, record, stamp)?;
@@ -304,13 +410,24 @@ fn transfer_note(
     record: &Record,
     fault: &mut impl FnMut(Point) -> io::Result<()>,
 ) -> Result<(), CoreError> {
-    match (exact_file(source, source_name, record.note_file)?, exact_file(destination, destination_name, record.note_file)?) {
+    match (
+        exact_file(source, source_name, record.note_file)?,
+        exact_file(destination, destination_name, record.note_file)?,
+    ) {
         (Some(file), None) if record.progress == 0 => {
             NoteDocument::parse(&file.bytes, record.note)?;
-            move_file(source, source_name, &file.stamp, destination, destination_name)?;
+            move_file(
+                source,
+                source_name,
+                &file.stamp,
+                destination,
+                destination_name,
+            )?;
             fault(Point::NoteMove).map_err(io_error)?;
         }
-        (None, Some(file)) => { NoteDocument::parse(&file.bytes, record.note)?; }
+        (None, Some(file)) => {
+            NoteDocument::parse(&file.bytes, record.note)?;
+        }
         _ => return Err(blocked()),
     }
     sync_file(destination, destination_name, record.note_file)?;
@@ -338,22 +455,34 @@ fn replay_trash(
     lock.check()?;
     ensure_intent(journal, stamp)?;
     if record.entry.is_none() {
-        if journal.entry(&stage_name)?.is_some() || trash.entry(&entry_name)?.is_some()
+        if journal.entry(&stage_name)?.is_some()
+            || trash.entry(&entry_name)?.is_some()
             || exact_file(&folder, &note_name, record.note_file)?.is_none()
         {
             return Err(blocked());
         }
         let stage = journal.create_child(&stage_name)?;
         fault(Point::StageCreate).map_err(io_error)?;
-        publish(&stage, &manifest_name, &record.manifest_bytes()?, WriteExpectation::NoReplace)?;
+        publish(
+            &stage,
+            &manifest_name,
+            &record.manifest_bytes()?,
+            WriteExpectation::NoReplace,
+        )?;
         let file = required(&stage, &manifest_name)?;
-        record.entry = Some(EntryEvidence { directory: Evidence::directory(&stage), manifest: Evidence::file(&file) });
+        record.entry = Some(EntryEvidence {
+            directory: Evidence::directory(&stage),
+            manifest: Evidence::file(&file),
+        });
         *stamp = persist(journal, record, stamp)?;
         fault(Point::Prepared).map_err(io_error)?;
     }
     lock.check()?;
     ensure_intent(journal, stamp)?;
-    match (optional_child(journal, &stage_name)?, optional_child(&trash, &entry_name)?) {
+    match (
+        optional_child(journal, &stage_name)?,
+        optional_child(&trash, &entry_name)?,
+    ) {
         (Some(stage), None) if record.progress <= 1 => {
             checked_entry(&stage, record, true)?;
             transfer_note(&folder, &note_name, &stage, &trash_note, record, fault)?;
@@ -362,7 +491,9 @@ fn replay_trash(
             lock.check()?;
             ensure_intent(journal, stamp)?;
             checked_entry(&stage, record, true)?;
-            if exact_file(&stage, &trash_note, record.note_file)?.is_none() || folder.entry(&note_name)?.is_some() {
+            if exact_file(&stage, &trash_note, record.note_file)?.is_none()
+                || folder.entry(&note_name)?.is_some()
+            {
                 return Err(blocked());
             }
             move_directory(journal, &stage_name, &stage, &trash, &entry_name)?;
@@ -377,7 +508,11 @@ fn replay_trash(
         return Err(blocked());
     }
     sync_file(&entry, &trash_note, record.note_file)?;
-    sync_file(&entry, &manifest_name, record.entry.ok_or_else(blocked)?.manifest)?;
+    sync_file(
+        &entry,
+        &manifest_name,
+        record.entry.ok_or_else(blocked)?.manifest,
+    )?;
     folder.sync()?;
     trash.sync()?;
     journal.sync()?;
@@ -386,13 +521,22 @@ fn replay_trash(
     Ok(())
 }
 
-fn remove_empty_entry(parent: &Dir, name: &Name, entry: &Dir, evidence: Evidence) -> Result<(), CoreError> {
+fn remove_empty_entry(
+    parent: &Dir,
+    name: &Name,
+    entry: &Dir,
+    evidence: Evidence,
+) -> Result<(), CoreError> {
     let current = parent.child(name)?;
-    if !evidence.matches_dir(&current) || entry.identity() != current.identity() || !current.names()?.is_empty() {
+    if !evidence.matches_dir(&current)
+        || entry.identity() != current.identity()
+        || !current.names()?.is_empty()
+    {
         return Err(blocked());
     }
     current.revalidate()?;
-    fs::unlinkat(parent.fd(), name.as_os_str(), AtFlags::REMOVEDIR).map_err(crate::storage::rename_error)?;
+    fs::unlinkat(parent.fd(), name.as_os_str(), AtFlags::REMOVEDIR)
+        .map_err(crate::storage::rename_error)?;
     parent.sync().map_err(uncertain)
 }
 
@@ -483,7 +627,10 @@ fn replay_purge(
     let evidence = record.entry.ok_or_else(blocked)?;
     lock.check()?;
     ensure_intent(journal, stamp)?;
-    let stage = match (optional_child(&trash, &entry_name)?, optional_child(journal, &stage_name)?) {
+    let stage = match (
+        optional_child(&trash, &entry_name)?,
+        optional_child(journal, &stage_name)?,
+    ) {
         (Some(entry), None) if record.progress == 0 => {
             checked_entry(&entry, record, true)?;
             if exact_file(&entry, &note_name, record.note_file)?.is_none() {
@@ -564,7 +711,9 @@ fn replay(
     let result = (|| {
         match record.kind {
             Kind::Trash => replay_trash(root, journal, lock, &mut record, &mut stamp, &mut fault)?,
-            Kind::Restore => replay_restore(root, journal, lock, &mut record, &mut stamp, &mut fault)?,
+            Kind::Restore => {
+                replay_restore(root, journal, lock, &mut record, &mut stamp, &mut fault)?
+            }
             Kind::Purge => replay_purge(root, journal, lock, &mut record, &mut stamp, &mut fault)?,
         }
         lock.check()?;
@@ -583,7 +732,8 @@ fn replay(
             } else {
                 NoteLocation::Active(*record.folder_path.last().ok_or_else(blocked)?)
             };
-            if note.location != expected || note.stamp.identity != record.note_file.identity
+            if note.location != expected
+                || note.stamp.identity != record.note_file.identity
                 || Some(note.stamp.revision) != record.note_file.revision
             {
                 return Err(blocked());
@@ -619,7 +769,12 @@ fn start_operation(
     }
     library.check_lock()?;
     let op = record.op;
-    let stamp = publish(&dir, &Name::new(INTENT)?, &record.bytes()?, WriteExpectation::NoReplace)?;
+    let stamp = publish(
+        &dir,
+        &Name::new(INTENT)?,
+        &record.bytes()?,
+        WriteExpectation::NoReplace,
+    )?;
     fault(Point::Intent).map_err(io_error).map_err(|error| {
         let mut error = partial(error);
         error.context.operation_id = Some(op);
@@ -629,10 +784,20 @@ fn start_operation(
     library.scan_committed().map_err(uncertain)
 }
 
-fn start(library: &mut LockedLibrary, record: Record, fault: impl FnMut(Point) -> io::Result<()>) -> Result<VersionedNote, CoreError> {
+fn start(
+    library: &mut LockedLibrary,
+    record: Record,
+    fault: impl FnMut(Point) -> io::Result<()>,
+) -> Result<VersionedNote, CoreError> {
     let id = record.note;
     start_operation(library, record, fault)?;
-    library.catalog.notes.get(&id).ok_or_else(blocked).and_then(|record| record.read(id)).map_err(uncertain)
+    library
+        .catalog
+        .notes
+        .get(&id)
+        .ok_or_else(blocked)
+        .and_then(|record| record.read(id))
+        .map_err(uncertain)
 }
 
 pub(crate) fn trash_note(
@@ -644,7 +809,11 @@ pub(crate) fn trash_note(
 ) -> Result<VersionedNote, CoreError> {
     library.scan_committed()?;
     library.catalog.ensure_writable()?;
-    let note = library.catalog.notes.get(&id).ok_or_else(|| failure(ErrorCode::NotFound))?;
+    let note = library
+        .catalog
+        .notes
+        .get(&id)
+        .ok_or_else(|| failure(ErrorCode::NotFound))?;
     if &note.version != expected {
         return Err(failure(ErrorCode::RevisionConflict));
     }
@@ -689,7 +858,11 @@ pub(crate) fn restore_note(
 ) -> Result<(VersionedNote, bool), CoreError> {
     library.scan_committed()?;
     library.catalog.ensure_writable()?;
-    let note = library.catalog.notes.get(&id).ok_or_else(|| failure(ErrorCode::NotFound))?;
+    let note = library
+        .catalog
+        .notes
+        .get(&id)
+        .ok_or_else(|| failure(ErrorCode::NotFound))?;
     if &note.version != expected {
         return Err(failure(ErrorCode::RevisionConflict));
     }
@@ -697,13 +870,22 @@ pub(crate) fn restore_note(
         return Err(failure(ErrorCode::WrongLocation));
     }
     let manifest = note.trash.as_ref().ok_or_else(blocked)?;
-    let folder_id = if library.catalog.folders.contains_key(&manifest.original_folder_id) {
+    let folder_id = if library
+        .catalog
+        .folders
+        .contains_key(&manifest.original_folder_id)
+    {
         manifest.original_folder_id
     } else {
         library.catalog.manifest.default_folder_id
     };
     let fallback = folder_id != manifest.original_folder_id;
-    let folder = &library.catalog.folders.get(&folder_id).ok_or_else(blocked)?.directory;
+    let folder = &library
+        .catalog
+        .folders
+        .get(&folder_id)
+        .ok_or_else(blocked)?
+        .directory;
     let trash = library.root.child(&Name::new("trash")?)?;
     if folder.entry(&Name::new(format!("{id}.md"))?)?.is_some() {
         return Err(failure(ErrorCode::NameCollision));
@@ -722,7 +904,9 @@ pub(crate) fn restore_note(
         return Err(failure(ErrorCode::RevisionConflict));
     }
     let observed = TrashManifest::parse(&manifest_file.bytes, id)?;
-    if observed.original_folder_id != manifest.original_folder_id || observed.deleted_at != manifest.deleted_at {
+    if observed.original_folder_id != manifest.original_folder_id
+        || observed.deleted_at != manifest.deleted_at
+    {
         return Err(failure(ErrorCode::RevisionConflict));
     }
     let record = Record {
@@ -735,7 +919,10 @@ pub(crate) fn restore_note(
         folder: Evidence::directory(folder),
         trash: Evidence::directory(&trash),
         note_file: Evidence::file(&file),
-        entry: Some(EntryEvidence { directory: Evidence::directory(&entry), manifest: Evidence::file(&manifest_file) }),
+        entry: Some(EntryEvidence {
+            directory: Evidence::directory(&entry),
+            manifest: Evidence::file(&manifest_file),
+        }),
         deleted_at: manifest.deleted_at,
         progress: 0,
     };
@@ -750,7 +937,11 @@ pub(crate) fn purge_note(
 ) -> Result<(), CoreError> {
     library.scan_committed()?;
     library.catalog.ensure_writable()?;
-    let note = library.catalog.notes.get(&id).ok_or_else(|| failure(ErrorCode::NotFound))?;
+    let note = library
+        .catalog
+        .notes
+        .get(&id)
+        .ok_or_else(|| failure(ErrorCode::NotFound))?;
     if &note.version != expected {
         return Err(failure(ErrorCode::RevisionConflict));
     }
@@ -774,8 +965,12 @@ pub(crate) fn purge_note(
     TrashManifest::parse(&manifest_file.bytes, id)?;
     // Anchor the unchanged protected default directory as an additional
     // root-layout check. Purge never writes to this folder.
-    let folder = &library.catalog.folders.get(&library.catalog.manifest.default_folder_id)
-        .ok_or_else(blocked)?.directory;
+    let folder = &library
+        .catalog
+        .folders
+        .get(&library.catalog.manifest.default_folder_id)
+        .ok_or_else(blocked)?
+        .directory;
     let record = Record {
         kind: Kind::Purge,
         op: OperationId::generate()?,
@@ -786,7 +981,10 @@ pub(crate) fn purge_note(
         folder: Evidence::directory(folder),
         trash: Evidence::directory(&trash),
         note_file: Evidence::file(&file),
-        entry: Some(EntryEvidence { directory: Evidence::directory(&entry), manifest: Evidence::file(&manifest_file) }),
+        entry: Some(EntryEvidence {
+            directory: Evidence::directory(&entry),
+            manifest: Evidence::file(&manifest_file),
+        }),
         deleted_at: manifest.deleted_at,
         progress: 0,
     };
@@ -811,11 +1009,18 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let base = env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
-            let path = base.join(format!("rs-notes-destructive-{}", OperationId::generate().unwrap()));
+            let base =
+                env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
+            let path = base.join(format!(
+                "rs-notes-destructive-{}",
+                OperationId::generate().unwrap()
+            ));
             stdfs::DirBuilder::new().mode(0o700).create(&path).unwrap();
             stdfs::write(path.join(".fixture"), MARKER).unwrap();
-            stdfs::DirBuilder::new().mode(0o700).create(path.join("library")).unwrap();
+            stdfs::DirBuilder::new()
+                .mode(0o700)
+                .create(path.join("library"))
+                .unwrap();
             Self(path)
         }
 
@@ -827,9 +1032,16 @@ mod tests {
             let root = self.root();
             let mut library = initialize_empty(&root, now(), |_| Ok(())).unwrap();
             let id = NoteId::generate().unwrap();
-            let folder = &library.catalog.folders[&library.catalog.manifest.default_folder_id].directory;
+            let folder =
+                &library.catalog.folders[&library.catalog.manifest.default_folder_id].directory;
             let document = NoteDocument::create(id, now(), BODY).unwrap();
-            publish(folder, &Name::new(format!("{id}.md")).unwrap(), document.original(), WriteExpectation::NoReplace).unwrap();
+            publish(
+                folder,
+                &Name::new(format!("{id}.md")).unwrap(),
+                document.original(),
+                WriteExpectation::NoReplace,
+            )
+            .unwrap();
             library.scan_committed().unwrap();
             if kind != Kind::Trash {
                 let expected = library.catalog.notes[&id].version.clone();
@@ -853,7 +1065,12 @@ mod tests {
         let fixture = Fixture::new();
         let id = fixture.prepare(kind);
         let mut child = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "storage::journal::destructive::tests::kill_probe", "--ignored", "--nocapture"])
+            .args([
+                "--exact",
+                "storage::journal::destructive::tests::kill_probe",
+                "--ignored",
+                "--nocapture",
+            ])
             .env("RS_NOTES_DESTRUCTIVE_CRASH_ROOT", &fixture.0)
             .env("RS_NOTES_DESTRUCTIVE_CRASH_ID", id.to_string())
             .env("RS_NOTES_DESTRUCTIVE_CRASH_KIND", kind.text())
@@ -861,7 +1078,10 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let ready = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).any(|line| line.contains("CORE008_DESTRUCTIVE_KILL_READY"));
+        let ready = BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.contains("CORE008_DESTRUCTIVE_KILL_READY"));
         if !ready {
             let _ = child.kill();
             let _ = child.wait();
@@ -872,10 +1092,15 @@ mod tests {
         let root = fixture.root();
         if kind == Kind::Trash && point == Point::StageCreate {
             // Stage identity was never durably bound; no guessing allowed.
-            assert!(matches!(open_existing(&root), Err(error) if error.code == ErrorCode::RecoveryRequired));
+            assert!(
+                matches!(open_existing(&root), Err(error) if error.code == ErrorCode::RecoveryRequired)
+            );
             let catalog = super::super::Catalog::scan(&root).unwrap();
             assert_eq!(catalog.notes[&id].read(id).unwrap().note.body, BODY);
-            assert!(matches!(catalog.notes[&id].location, NoteLocation::Active(_)));
+            assert!(matches!(
+                catalog.notes[&id].location,
+                NoteLocation::Active(_)
+            ));
         } else {
             let library = open_existing(&root).unwrap();
             library.catalog.ensure_writable().unwrap();
@@ -885,28 +1110,67 @@ mod tests {
                 let record = &library.catalog.notes[&id];
                 let note = record.read(id).unwrap();
                 assert_eq!(note.note.body, BODY);
-                assert_eq!(note.note.revision, NoteDocument::create(id, now(), BODY).unwrap().revision);
-                let expected = if kind == Kind::Trash { NoteLocation::Trash } else { NoteLocation::Active(library.catalog.manifest.default_folder_id) };
+                assert_eq!(
+                    note.note.revision,
+                    NoteDocument::create(id, now(), BODY).unwrap().revision
+                );
+                let expected = if kind == Kind::Trash {
+                    NoteLocation::Trash
+                } else {
+                    NoteLocation::Active(library.catalog.manifest.default_folder_id)
+                };
                 assert_eq!(note.note.location, expected);
             }
             assert!(journal(&root).unwrap().names().unwrap().is_empty());
         }
-        eprintln!("CORE008 {} SIGKILL/restart verified at {point:?}", kind.text());
+        eprintln!(
+            "CORE008 {} SIGKILL/restart verified at {point:?}",
+            kind.text()
+        );
     }
 
     #[test]
     fn trash_and_restore_process_kill_boundaries() {
-        for point in [Point::Intent, Point::StageCreate, Point::Prepared, Point::NoteMove, Point::NoteProgress, Point::EntryPublish, Point::EntryProgress, Point::JournalRemove] {
+        for point in [
+            Point::Intent,
+            Point::StageCreate,
+            Point::Prepared,
+            Point::NoteMove,
+            Point::NoteProgress,
+            Point::EntryPublish,
+            Point::EntryProgress,
+            Point::JournalRemove,
+        ] {
             kill_at(Kind::Trash, point);
         }
-        for point in [Point::Intent, Point::NoteMove, Point::NoteProgress, Point::ManifestRemove, Point::ManifestProgress, Point::DirectoryRemove, Point::DirectoryProgress, Point::JournalRemove] {
+        for point in [
+            Point::Intent,
+            Point::NoteMove,
+            Point::NoteProgress,
+            Point::ManifestRemove,
+            Point::ManifestProgress,
+            Point::DirectoryRemove,
+            Point::DirectoryProgress,
+            Point::JournalRemove,
+        ] {
             kill_at(Kind::Restore, point);
         }
     }
 
     #[test]
     fn purge_process_kill_boundaries() {
-        for point in [Point::Intent, Point::EntryStage, Point::EntryStageProgress, Point::NoteRemove, Point::NoteRemoveProgress, Point::ManifestRemove, Point::ManifestProgress, Point::DirectoryRemove, Point::DirectoryProgress, Point::JournalRemove] {
+        for point in [
+            Point::Intent,
+            Point::EntryStage,
+            Point::EntryStageProgress,
+            Point::NoteRemove,
+            Point::NoteRemoveProgress,
+            Point::ManifestRemove,
+            Point::ManifestProgress,
+            Point::DirectoryRemove,
+            Point::DirectoryProgress,
+            Point::JournalRemove,
+        ] {
             kill_at(Kind::Purge, point);
         }
     }
@@ -914,12 +1178,22 @@ mod tests {
     #[test]
     #[ignore = "child-only crash probe invoked by parent process-kill fixture"]
     fn kill_probe() {
-        let path = PathBuf::from(env::var_os("RS_NOTES_DESTRUCTIVE_CRASH_ROOT").expect("synthetic fixture"));
-        assert!(path.file_name().unwrap().to_string_lossy().starts_with("rs-notes-destructive-"));
+        let path = PathBuf::from(
+            env::var_os("RS_NOTES_DESTRUCTIVE_CRASH_ROOT").expect("synthetic fixture"),
+        );
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("rs-notes-destructive-")
+        );
         assert_eq!(stdfs::read(path.join(".fixture")).unwrap(), MARKER);
         let root = Dir::open_root(&path.join("library")).unwrap();
         let mut library = open_existing(&root).unwrap();
-        let id: NoteId = env::var("RS_NOTES_DESTRUCTIVE_CRASH_ID").unwrap().parse().unwrap();
+        let id: NoteId = env::var("RS_NOTES_DESTRUCTIVE_CRASH_ID")
+            .unwrap()
+            .parse()
+            .unwrap();
         let expected = library.catalog.notes[&id].version.clone();
         let selected = env::var("RS_NOTES_DESTRUCTIVE_CRASH_POINT").unwrap();
         let fault = |point: Point| {
@@ -931,10 +1205,19 @@ mod tests {
             }
             Ok(())
         };
-        match env::var("RS_NOTES_DESTRUCTIVE_CRASH_KIND").unwrap().as_str() {
-            "trash-note" => { trash_note(&mut library, id, &expected, now(), fault).unwrap(); }
-            "restore-note" => { restore_note(&mut library, id, &expected, fault).unwrap(); }
-            "purge-note" => { purge_note(&mut library, id, &expected, fault).unwrap(); }
+        match env::var("RS_NOTES_DESTRUCTIVE_CRASH_KIND")
+            .unwrap()
+            .as_str()
+        {
+            "trash-note" => {
+                trash_note(&mut library, id, &expected, now(), fault).unwrap();
+            }
+            "restore-note" => {
+                restore_note(&mut library, id, &expected, fault).unwrap();
+            }
+            "purge-note" => {
+                purge_note(&mut library, id, &expected, fault).unwrap();
+            }
             _ => panic!("invalid synthetic kind"),
         }
         panic!("crash point not reached");
@@ -953,7 +1236,8 @@ mod tests {
         assert!(restore_note(&mut library, id, &version, |_| Ok(())).is_err());
         assert_eq!(stdfs::read(&extra).unwrap(), b"keep");
         stdfs::remove_file(&extra).unwrap();
-        let folder = &library.catalog.folders[&library.catalog.manifest.default_folder_id].directory;
+        let folder =
+            &library.catalog.folders[&library.catalog.manifest.default_folder_id].directory;
         let name = folder.native_path().join(format!("{id}.md"));
         stdfs::write(&name, b"external").unwrap();
         assert!(restore_note(&mut library, id, &version, |_| Ok(())).is_err());
@@ -980,9 +1264,10 @@ mod tests {
         assert_eq!(stdfs::read(assets.join("unknown")).unwrap(), b"asset");
         stdfs::remove_file(assets.join("unknown")).unwrap();
         stdfs::remove_dir(&assets).unwrap();
-        let restored = restore_note(&mut library, id, &version, |_| Ok(())).unwrap().0;
+        let restored = restore_note(&mut library, id, &version, |_| Ok(()))
+            .unwrap()
+            .0;
         assert!(purge_note(&mut library, id, &restored.version, |_| Ok(())).is_err());
         assert_eq!(library.catalog.notes[&id].read(id).unwrap().note.body, BODY);
     }
-
 }

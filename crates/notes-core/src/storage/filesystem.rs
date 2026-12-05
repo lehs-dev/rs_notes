@@ -21,8 +21,8 @@ use crate::{
         AppSettings, CoreError, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportReceipt,
         FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue,
         NoteId, NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft, RecoveryId,
-        RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt, Revision, Timestamp, VersionedNote,
-        validate_body,
+        RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt, Revision, Timestamp,
+        VersionedNote, validate_body,
     },
     ports::storage::{
         ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort, TrashMetadata,
@@ -155,7 +155,10 @@ fn scan_view(library: &LockedLibrary) -> LibraryScan {
                 updated_at: record.updated_at,
                 pinned: record.pinned,
                 tags: record.tags.clone(),
-                trash: record.trash.as_ref().map(|manifest| TrashMetadata { original_folder_id: manifest.original_folder_id, deleted_at: manifest.deleted_at }),
+                trash: record.trash.as_ref().map(|manifest| TrashMetadata {
+                    original_folder_id: manifest.original_folder_id,
+                    deleted_at: manifest.deleted_at,
+                }),
             }
         })
         .collect();
@@ -640,9 +643,18 @@ impl StoragePort for FilesystemStorage {
         id: NoteId,
         expected: &NoteVersion,
     ) -> Result<RestoreReceipt, CoreError> {
-        let (note, used_fallback) = destructive::restore_note(self.active_mut()?, id, expected, |_| Ok(()))?;
-        let actual_folder = note.note.location.folder_id().ok_or_else(|| uncertain(failure(ErrorCode::InternalInvariant)))?;
-        Ok(RestoreReceipt { note, actual_folder, used_fallback })
+        let (note, used_fallback) =
+            destructive::restore_note(self.active_mut()?, id, expected, |_| Ok(()))?;
+        let actual_folder = note
+            .note
+            .location
+            .folder_id()
+            .ok_or_else(|| uncertain(failure(ErrorCode::InternalInvariant)))?;
+        Ok(RestoreReceipt {
+            note,
+            actual_folder,
+            used_fallback,
+        })
     }
 
     fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<(), CoreError> {
