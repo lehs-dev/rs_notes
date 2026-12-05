@@ -3,7 +3,11 @@
 //! shutdown slot. No producer can wait for ordinary queue capacity.
 
 use crate::api::{Capability, Command, Request, RequestId, RuntimeState, SubmitError};
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Condvar, Mutex, MutexGuard}, time::Duration};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+    time::Duration,
+};
 
 pub(super) struct Work {
     pub(super) request: Request,
@@ -32,18 +36,30 @@ pub(super) struct Shared {
 }
 
 fn cancelable(command: &Command) -> bool {
-    matches!(command.capability(),
-        Capability::GetSettings | Capability::GetCapabilities | Capability::GetCatalog |
-        Capability::ListNotes | Capability::GetNote | Capability::ListTrash |
-        Capability::Search | Capability::ListRecoveryDrafts | Capability::GetRecoveryDraft)
+    matches!(
+        command.capability(),
+        Capability::GetSettings
+            | Capability::GetCapabilities
+            | Capability::GetCatalog
+            | Capability::ListNotes
+            | Capability::GetNote
+            | Capability::ListTrash
+            | Capability::Search
+            | Capability::ListRecoveryDrafts
+            | Capability::GetRecoveryDraft
+    )
 }
 
 impl Shared {
     pub(super) fn new(capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State {
-                phase: RuntimeState::Running, accepting: true, pending: VecDeque::new(),
-                ordinary: 0, seen: HashSet::new(), reads: HashMap::new(),
+                phase: RuntimeState::Running,
+                accepting: true,
+                pending: VecDeque::new(),
+                ordinary: 0,
+                seen: HashSet::new(),
+                reads: HashMap::new(),
             }),
             wake: Condvar::new(),
             capacity,
@@ -51,7 +67,9 @@ impl Shared {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn submit(&self, request: Request) -> Result<(), SubmitError> {
@@ -90,7 +108,10 @@ impl Shared {
         if matches!(state.phase, RuntimeState::Stopped | RuntimeState::Failed) {
             return Err(SubmitError::Closed);
         }
-        let canceled = state.reads.get_mut(&id).ok_or(SubmitError::InvalidRequest)?;
+        let canceled = state
+            .reads
+            .get_mut(&id)
+            .ok_or(SubmitError::InvalidRequest)?;
         *canceled = true;
         self.wake.notify_one();
         Ok(())
@@ -99,8 +120,11 @@ impl Shared {
     pub(super) fn next(&self, delay: Duration) -> Next {
         let mut state = self.lock();
         if state.pending.is_empty() && state.accepting {
-            state = self.wake.wait_timeout_while(state, delay, |s| s.pending.is_empty() && s.accepting)
-                .unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            state = self
+                .wake
+                .wait_timeout_while(state, delay, |s| s.pending.is_empty() && s.accepting)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
         }
         if let Some(request) = state.pending.pop_front() {
             if !matches!(request.command, Command::Shutdown) {
@@ -117,7 +141,9 @@ impl Shared {
         }
     }
 
-    pub(super) fn phase(&self) -> RuntimeState { self.lock().phase }
+    pub(super) fn phase(&self) -> RuntimeState {
+        self.lock().phase
+    }
 
     pub(super) fn finish(&self, phase: RuntimeState) {
         let mut state = self.lock();
@@ -141,15 +167,23 @@ impl Shared {
 
 struct Producers(Arc<Shared>);
 impl Drop for Producers {
-    fn drop(&mut self) { self.0.abandon(); }
+    fn drop(&mut self) {
+        self.0.abandon();
+    }
 }
 
 #[derive(Clone)]
 pub struct CoreHandle(Arc<Producers>);
 impl CoreHandle {
-    pub(super) fn new(shared: Arc<Shared>) -> Self { Self(Arc::new(Producers(shared))) }
-    pub fn try_submit(&self, request: Request) -> Result<(), SubmitError> { self.0.0.submit(request) }
-    pub fn cancel_read(&self, id: RequestId) -> Result<(), SubmitError> { self.0.0.cancel(id) }
+    pub(super) fn new(shared: Arc<Shared>) -> Self {
+        Self(Arc::new(Producers(shared)))
+    }
+    pub fn try_submit(&self, request: Request) -> Result<(), SubmitError> {
+        self.0.0.submit(request)
+    }
+    pub fn cancel_read(&self, id: RequestId) -> Result<(), SubmitError> {
+        self.0.0.cancel(id)
+    }
 }
 
 #[cfg(test)]
@@ -158,7 +192,11 @@ mod tests {
     use crate::api::RequestScope;
 
     fn request(id: u64, command: Command) -> Request {
-        Request { id: RequestId::new(id), scope: RequestScope::App, command }
+        Request {
+            id: RequestId::new(id),
+            scope: RequestScope::App,
+            command,
+        }
     }
 
     #[test]
@@ -166,15 +204,31 @@ mod tests {
         let shared = Shared::new(1);
         let handle = CoreHandle::new(shared.clone());
         handle.try_submit(request(1, Command::GetSettings)).unwrap();
-        assert_eq!(handle.try_submit(request(2, Command::GetCapabilities)), Err(SubmitError::QueueFull));
+        assert_eq!(
+            handle.try_submit(request(2, Command::GetCapabilities)),
+            Err(SubmitError::QueueFull)
+        );
         handle.cancel_read(RequestId::new(1)).unwrap();
         handle.try_submit(request(3, Command::Shutdown)).unwrap();
         assert_eq!(shared.phase(), RuntimeState::Draining);
-        assert_eq!(handle.try_submit(request(2, Command::GetCapabilities)), Err(SubmitError::ShuttingDown));
-        assert_eq!(handle.try_submit(request(3, Command::Shutdown)), Err(SubmitError::DuplicateRequestId));
-        assert_eq!(handle.cancel_read(RequestId::new(3)), Err(SubmitError::InvalidRequest));
-        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(1) && work.canceled));
-        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(3) && !work.canceled));
+        assert_eq!(
+            handle.try_submit(request(2, Command::GetCapabilities)),
+            Err(SubmitError::ShuttingDown)
+        );
+        assert_eq!(
+            handle.try_submit(request(3, Command::Shutdown)),
+            Err(SubmitError::DuplicateRequestId)
+        );
+        assert_eq!(
+            handle.cancel_read(RequestId::new(3)),
+            Err(SubmitError::InvalidRequest)
+        );
+        assert!(
+            matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(1) && work.canceled)
+        );
+        assert!(
+            matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(3) && !work.canceled)
+        );
         assert!(matches!(shared.next(Duration::ZERO), Next::Closed));
     }
 
@@ -190,11 +244,27 @@ mod tests {
                 let gate = gate.clone();
                 threads.push(std::thread::spawn(move || {
                     gate.wait();
-                    handle.try_submit(request(id, if id == 4 { Command::Shutdown } else { Command::GetSettings }))
+                    handle.try_submit(request(
+                        id,
+                        if id == 4 {
+                            Command::Shutdown
+                        } else {
+                            Command::GetSettings
+                        },
+                    ))
                 }));
             }
             gate.wait();
-            let accepted = threads.into_iter().enumerate().filter_map(|(i, t)| t.join().unwrap().ok().map(|()| RequestId::new(i as u64 + 1))).collect::<HashSet<_>>();
+            let accepted = threads
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    t.join()
+                        .unwrap()
+                        .ok()
+                        .map(|()| RequestId::new(i as u64 + 1))
+                })
+                .collect::<HashSet<_>>();
             let mut actual = HashSet::new();
             let mut stopped = false;
             while let Next::Request(work) = shared.next(Duration::ZERO) {
@@ -211,12 +281,23 @@ mod tests {
     fn invalid_scope_and_rejected_full_id_have_no_admission() {
         let shared = Shared::new(1);
         let handle = CoreHandle::new(shared.clone());
-        assert_eq!(handle.try_submit(request(1, Command::GetCatalog)), Err(SubmitError::InvalidRequest));
+        assert_eq!(
+            handle.try_submit(request(1, Command::GetCatalog)),
+            Err(SubmitError::InvalidRequest)
+        );
         handle.try_submit(request(1, Command::GetSettings)).unwrap();
-        assert_eq!(handle.try_submit(request(2, Command::GetCapabilities)), Err(SubmitError::QueueFull));
+        assert_eq!(
+            handle.try_submit(request(2, Command::GetCapabilities)),
+            Err(SubmitError::QueueFull)
+        );
         assert!(matches!(shared.next(Duration::ZERO), Next::Request(_)));
-        handle.try_submit(request(2, Command::GetCapabilities)).unwrap();
-        assert_eq!(handle.try_submit(request(1, Command::GetSettings)), Err(SubmitError::DuplicateRequestId));
+        handle
+            .try_submit(request(2, Command::GetCapabilities))
+            .unwrap();
+        assert_eq!(
+            handle.try_submit(request(1, Command::GetSettings)),
+            Err(SubmitError::DuplicateRequestId)
+        );
         drop(handle);
         assert!(matches!(shared.next(Duration::ZERO), Next::Request(_)));
         assert!(matches!(shared.next(Duration::ZERO), Next::Closed));

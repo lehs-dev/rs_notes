@@ -4,13 +4,16 @@
 
 use crate::{
     api::{
-        ConfirmationPlan, ConfirmationToken, CoreError, DestinationToken, Effect,
-        ErrorCode, ExportDestination, LibraryEpoch, RecoveryHint, Timestamp,
+        ConfirmationPlan, ConfirmationToken, CoreError, DestinationToken, Effect, ErrorCode,
+        ExportDestination, LibraryEpoch, RecoveryHint, Timestamp,
     },
     ports::storage::{ExportAuthorization, ExportObservation},
     services::destructive::PlannedAction,
 };
-use std::{collections::HashMap, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 const TTL: Duration = Duration::from_secs(300);
 const MAX_OUTSTANDING: usize = 1024;
@@ -98,7 +101,8 @@ impl Tokens {
         if self.destinations.contains_key(&token) {
             return Err(invariant());
         }
-        self.destinations.insert(token.clone(), Timed::new(now, observation)?);
+        self.destinations
+            .insert(token.clone(), Timed::new(now, observation)?);
         Ok(ExportDestination {
             exists: true,
             overwrite_token: Some(token),
@@ -113,8 +117,11 @@ impl Tokens {
         token: DestinationToken,
         now: Instant,
     ) -> Result<ExportAuthorization, CoreError> {
-        let observation = self.destinations.remove(&token)
-            .ok_or_else(stale)?.consume(now)?;
+        let observation = self
+            .destinations
+            .remove(&token)
+            .ok_or_else(stale)?
+            .consume(now)?;
         Ok(ExportAuthorization::Confirmed(observation))
     }
 
@@ -152,8 +159,7 @@ impl Tokens {
         epoch: LibraryEpoch,
         now: Instant,
     ) -> Result<PlannedAction, CoreError> {
-        let (bound_epoch, plan) = self.plans.remove(&token)
-            .ok_or_else(stale)?.consume(now)?;
+        let (bound_epoch, plan) = self.plans.remove(&token).ok_or_else(stale)?.consume(now)?;
         if epoch != bound_epoch {
             return Err(stale());
         }
@@ -207,16 +213,39 @@ mod tests {
         let mut tokens = Tokens::default();
         let absent = tokens.destination(observation(false), now).unwrap();
         assert!(!absent.exists && absent.overwrite_token.is_none());
-        let token = tokens.destination(observation(true), now)
-            .unwrap().overwrite_token.unwrap();
-        assert!(Tokens::default().consume_destination(token.clone(), now).is_err());
-        let authorization = tokens.consume_destination(token.clone(), now + TTL - Duration::from_millis(1)).unwrap();
-        assert!(matches!(authorization, ExportAuthorization::Confirmed(value) if value == observation(true)));
+        let token = tokens
+            .destination(observation(true), now)
+            .unwrap()
+            .overwrite_token
+            .unwrap();
+        assert!(
+            Tokens::default()
+                .consume_destination(token.clone(), now)
+                .is_err()
+        );
+        let authorization = tokens
+            .consume_destination(token.clone(), now + TTL - Duration::from_millis(1))
+            .unwrap();
+        assert!(
+            matches!(authorization, ExportAuthorization::Confirmed(value) if value == observation(true))
+        );
         assert!(tokens.consume_destination(token, now).is_err());
-        let expired = tokens.destination(observation(true), now).unwrap().overwrite_token.unwrap();
-        assert!(tokens.consume_destination(expired.clone(), now + TTL).is_err());
+        let expired = tokens
+            .destination(observation(true), now)
+            .unwrap()
+            .overwrite_token
+            .unwrap();
+        assert!(
+            tokens
+                .consume_destination(expired.clone(), now + TTL)
+                .is_err()
+        );
         assert!(tokens.consume_destination(expired, now).is_err());
-        let invalidated = tokens.destination(observation(true), now).unwrap().overwrite_token.unwrap();
+        let invalidated = tokens
+            .destination(observation(true), now)
+            .unwrap()
+            .overwrite_token
+            .unwrap();
         tokens.invalidate();
         assert!(tokens.consume_destination(invalidated, now).is_err());
     }
@@ -229,10 +258,20 @@ mod tests {
         let mut tokens = Tokens::default();
         let plan = tokens.plan(epoch, planned(), now, wall).unwrap();
         assert_eq!(plan.expires_at, "2026-12-05T00:05:00Z".parse().unwrap());
-        assert!(tokens.consume_plan(plan.token.clone(), LibraryEpoch::new(2), now).is_err());
+        assert!(
+            tokens
+                .consume_plan(plan.token.clone(), LibraryEpoch::new(2), now)
+                .is_err()
+        );
         assert!(tokens.consume_plan(plan.token, epoch, now).is_err());
         let plan = tokens.plan(epoch, planned(), now, wall).unwrap();
-        assert_eq!(tokens.consume_plan(plan.token, epoch, now).unwrap().generation, CatalogGeneration::new(4));
+        assert_eq!(
+            tokens
+                .consume_plan(plan.token, epoch, now)
+                .unwrap()
+                .generation,
+            CatalogGeneration::new(4)
+        );
         let plan = tokens.plan(epoch, planned(), now, wall).unwrap();
         assert!(tokens.consume_plan(plan.token, epoch, now + TTL).is_err());
     }
