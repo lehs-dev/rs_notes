@@ -29,8 +29,9 @@ pub(crate) struct Bridge {
 impl Bridge {
     pub(crate) fn start() -> io::Result<Self> {
         let (tx, inbox) = mpsc::channel();
-        thread::Builder::new().name("rs-notes-gtk-bridge".into()).spawn(move || {
-            match start_core(CoreConfig::default()) {
+        thread::Builder::new()
+            .name("rs-notes-gtk-bridge".into())
+            .spawn(move || match start_core(CoreConfig::default()) {
                 Ok(connection) => {
                     let mut messages = connection.messages;
                     if tx.send(Wire::Ready(connection.handle)).is_err() {
@@ -50,15 +51,28 @@ impl Bridge {
                         }
                     }
                 }
-                Err(error) => { let _ = tx.send(Wire::StartupFailed(error.error)); }
-            }
-        })?;
-        Ok(Self { inbox, handle: None, next_id: RequestId::default(), terminal: false })
+                Err(error) => {
+                    let _ = tx.send(Wire::StartupFailed(error.error));
+                }
+            })?;
+        Ok(Self {
+            inbox,
+            handle: None,
+            next_id: RequestId::default(),
+            terminal: false,
+        })
     }
 
-    pub(crate) fn submit(&mut self, scope: RequestScope, command: Command) -> Result<RequestId, SubmitError> {
+    pub(crate) fn submit(
+        &mut self,
+        scope: RequestScope,
+        command: Command,
+    ) -> Result<RequestId, SubmitError> {
         let handle = self.handle.as_ref().ok_or(SubmitError::Closed)?;
-        let id = self.next_id.checked_next().map_err(|_| SubmitError::InvalidRequest)?;
+        let id = self
+            .next_id
+            .checked_next()
+            .map_err(|_| SubmitError::InvalidRequest)?;
         self.next_id = id;
         handle.try_submit(Request { id, scope, command })?;
         Ok(id)
@@ -70,7 +84,10 @@ impl Bridge {
         let mut notices = Vec::new();
         for _ in 0..32 {
             match self.inbox.try_recv() {
-                Ok(Wire::Ready(handle)) => { self.handle = Some(handle); notices.push(Notice::Ready); }
+                Ok(Wire::Ready(handle)) => {
+                    self.handle = Some(handle);
+                    notices.push(Notice::Ready);
+                }
                 Ok(Wire::Message(message)) => notices.push(Notice::Message(message)),
                 Ok(Wire::StartupFailed(error)) => {
                     self.handle = None;

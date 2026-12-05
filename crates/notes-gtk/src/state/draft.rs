@@ -45,13 +45,20 @@ impl Schedule {
     }
 
     fn save_due(&self, now: Instant, force: bool) -> bool {
-        force || self.edited.is_some_and(|at| now.saturating_duration_since(at) >= SAVE_DEBOUNCE)
+        force
+            || self
+                .edited
+                .is_some_and(|at| now.saturating_duration_since(at) >= SAVE_DEBOUNCE)
     }
 
     fn recovery_due(&self, now: Instant, force: bool) -> bool {
         force
-            || self.edited.is_some_and(|at| now.saturating_duration_since(at) >= RECOVERY_DEBOUNCE)
-            || self.uncovered.is_some_and(|at| now.saturating_duration_since(at) >= RECOVERY_MAX)
+            || self
+                .edited
+                .is_some_and(|at| now.saturating_duration_since(at) >= RECOVERY_DEBOUNCE)
+            || self
+                .uncovered
+                .is_some_and(|at| now.saturating_duration_since(at) >= RECOVERY_MAX)
     }
 }
 
@@ -86,69 +93,131 @@ pub(crate) struct Draft {
 }
 
 fn error(code: ErrorCode, effect: Effect) -> CoreError {
-    CoreError { code, effect, context: Default::default(), recovery: RecoveryHint::RetryAfterCheck }
+    CoreError {
+        code,
+        effect,
+        context: Default::default(),
+        recovery: RecoveryHint::RetryAfterCheck,
+    }
 }
 
 fn char_byte(text: &str, offset: i32) -> Option<usize> {
     let offset = usize::try_from(offset).ok()?;
-    text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())).nth(offset)
+    text.char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(text.len()))
+        .nth(offset)
 }
 
 impl Draft {
-    pub(crate) fn open(library: LibraryId, epoch: LibraryEpoch, note: VersionedNote) -> Result<Self, ErrorCode> {
+    pub(crate) fn open(
+        library: LibraryId,
+        epoch: LibraryEpoch,
+        note: VersionedNote,
+    ) -> Result<Self, ErrorCode> {
         if !matches!(note.note.location, NoteLocation::Active(_)) {
             return Err(ErrorCode::WrongLocation);
         }
-        let editor = EditorSession::open(note.note.body, EditorMode::Source).map_err(|error| error.code)?;
+        let editor =
+            EditorSession::open(note.note.body, EditorMode::Source).map_err(|error| error.code)?;
         Ok(Self {
-            library, epoch, note: note.note.id,
+            library,
+            epoch,
+            note: note.note.id,
             session: EditorSessionId::generate().map_err(|_| ErrorCode::InternalInvariant)?,
-            base: note.version, editor, durable: DraftGeneration::default(),
-            schedule: Schedule::default(), save: None, recovery: None,
-            recovery_id: None, coverage: None, save_error: None, recovery_error: None,
-            worker_failed: false, index_warning: false,
+            base: note.version,
+            editor,
+            durable: DraftGeneration::default(),
+            schedule: Schedule::default(),
+            save: None,
+            recovery: None,
+            recovery_id: None,
+            coverage: None,
+            save_error: None,
+            recovery_error: None,
+            worker_failed: false,
+            index_warning: false,
         })
     }
 
-    pub(crate) fn scope(&self) -> RequestScope { RequestScope::Library(self.epoch) }
+    pub(crate) fn scope(&self) -> RequestScope {
+        RequestScope::Library(self.epoch)
+    }
 
-    pub(crate) fn body(&self) -> String { self.editor.snapshot().body }
+    pub(crate) fn body(&self) -> String {
+        self.editor.snapshot().body
+    }
 
-    pub(crate) fn note(&self) -> NoteId { self.note }
+    pub(crate) fn note(&self) -> NoteId {
+        self.note
+    }
 
-    pub(crate) fn dirty(&self) -> bool { self.editor.snapshot().generation != self.durable }
+    pub(crate) fn dirty(&self) -> bool {
+        self.editor.snapshot().generation != self.durable
+    }
 
     pub(crate) fn ready_to_leave(&self) -> bool {
         !self.dirty() && self.save.is_none() && self.recovery.is_none()
     }
 
     pub(crate) fn save_status(&self) -> SaveStatus {
-        if self.worker_failed { return SaveStatus::WorkerFailed; }
-        if let Some(error) = &self.save_error {
-            return if error.effect != Effect::NoChange || error.code == ErrorCode::OutcomeUncertain {
-                SaveStatus::Uncertain
-            } else if matches!(error.code, ErrorCode::RevisionConflict | ErrorCode::WrongLocation | ErrorCode::StaleEpoch) {
-                SaveStatus::Conflict
-            } else { SaveStatus::Error(error.code) };
+        if self.worker_failed {
+            return SaveStatus::WorkerFailed;
         }
-        if self.save.is_some() { SaveStatus::Saving }
-        else if self.dirty() { SaveStatus::Dirty }
-        else { SaveStatus::Clean }
+        if let Some(error) = &self.save_error {
+            return if error.effect != Effect::NoChange || error.code == ErrorCode::OutcomeUncertain
+            {
+                SaveStatus::Uncertain
+            } else if matches!(
+                error.code,
+                ErrorCode::RevisionConflict | ErrorCode::WrongLocation | ErrorCode::StaleEpoch
+            ) {
+                SaveStatus::Conflict
+            } else {
+                SaveStatus::Error(error.code)
+            };
+        }
+        if self.save.is_some() {
+            SaveStatus::Saving
+        } else if self.dirty() {
+            SaveStatus::Dirty
+        } else {
+            SaveStatus::Clean
+        }
     }
 
     pub(crate) fn recovery_status(&self) -> RecoveryStatus {
-        if !self.dirty() { return RecoveryStatus::NotNeeded; }
-        if self.coverage == Some(self.editor.snapshot().generation) { return RecoveryStatus::Available; }
-        if let Some(error) = self.recovery_error { return RecoveryStatus::Failed(error); }
-        if self.recovery.is_some() { RecoveryStatus::Saving } else { RecoveryStatus::Pending }
+        if !self.dirty() {
+            return RecoveryStatus::NotNeeded;
+        }
+        if self.coverage == Some(self.editor.snapshot().generation) {
+            return RecoveryStatus::Available;
+        }
+        if let Some(error) = self.recovery_error {
+            return RecoveryStatus::Failed(error);
+        }
+        if self.recovery.is_some() {
+            RecoveryStatus::Saving
+        } else {
+            RecoveryStatus::Pending
+        }
     }
 
-    pub(crate) fn index_warning(&self) -> bool { self.index_warning }
+    pub(crate) fn index_warning(&self) -> bool {
+        self.index_warning
+    }
 
     /// Provisional Source-only harness for CORE-011. Validate the exact
     /// prior projection, translate GTK character offsets, then apply a
     /// source patch. Never save a body reconstructed from get_text().
-    pub(crate) fn committed_replace(&mut self, displayed: &str, start: i32, end: i32, text: &str, now: Instant) -> Result<(), ErrorCode> {
+    pub(crate) fn committed_replace(
+        &mut self,
+        displayed: &str,
+        start: i32,
+        end: i32,
+        text: &str,
+        now: Instant,
+    ) -> Result<(), ErrorCode> {
         let snapshot = self.editor.snapshot();
         if snapshot.body != displayed || self.worker_failed {
             return Err(ErrorCode::StaleProjection);
@@ -157,16 +226,27 @@ impl Draft {
             start: char_byte(&snapshot.body, start).ok_or(ErrorCode::InvalidSelection)?,
             end: char_byte(&snapshot.body, end).ok_or(ErrorCode::InvalidSelection)?,
         };
-        if !range.is_valid_for(&snapshot.body) { return Err(ErrorCode::InvalidSelection); }
-        let receipt = self.editor.apply(EditRequest {
-            expected_generation: snapshot.generation,
-            expected_projection: None,
-            selection: Selection {
-                anchor: range.start, focus: range.end, coordinate_space: CoordinateSpace::Source,
-                projection_generation: None, draft_generation: snapshot.generation,
-            },
-            operation: EditOperation::ReplaceSource { range, text: text.to_owned() },
-        }).map_err(|error| error.code)?;
+        if !range.is_valid_for(&snapshot.body) {
+            return Err(ErrorCode::InvalidSelection);
+        }
+        let receipt = self
+            .editor
+            .apply(EditRequest {
+                expected_generation: snapshot.generation,
+                expected_projection: None,
+                selection: Selection {
+                    anchor: range.start,
+                    focus: range.end,
+                    coordinate_space: CoordinateSpace::Source,
+                    projection_generation: None,
+                    draft_generation: snapshot.generation,
+                },
+                operation: EditOperation::ReplaceSource {
+                    range,
+                    text: text.to_owned(),
+                },
+            })
+            .map_err(|error| error.code)?;
         if receipt.changed {
             self.schedule.edit(now);
             // A fresh edit may schedule recovery again; never automatically
@@ -177,45 +257,78 @@ impl Draft {
     }
 
     pub(crate) fn retry(&mut self) {
-        if matches!(self.save_status(), SaveStatus::Error(_)) { self.save_error = None; }
+        if matches!(self.save_status(), SaveStatus::Error(_)) {
+            self.save_error = None;
+        }
         self.recovery_error = None;
     }
 
     pub(crate) fn live_snapshot(&self) -> DraftSnapshot {
         let snapshot = self.editor.snapshot();
         DraftSnapshot {
-            library_id: self.library, note_id: self.note, session_id: self.session,
-            expected: self.base.clone(), generation: snapshot.generation, body: snapshot.body,
+            library_id: self.library,
+            note_id: self.note,
+            session_id: self.session,
+            expected: self.base.clone(),
+            generation: snapshot.generation,
+            body: snapshot.body,
             captured_at: Timestamp::now(),
         }
     }
 
     /// QueueFull is backpressure, not a lost edit or failed disk write.
     /// No in-flight state is installed until admission actually succeeds.
-    pub(crate) fn tick(&mut self, now: Instant, force: bool, mut submit: impl FnMut(RequestScope, Command) -> Result<RequestId, SubmitError>) {
-        if self.worker_failed || !self.dirty() { return; }
+    pub(crate) fn tick(
+        &mut self,
+        now: Instant,
+        force: bool,
+        mut submit: impl FnMut(RequestScope, Command) -> Result<RequestId, SubmitError>,
+    ) {
+        if self.worker_failed || !self.dirty() {
+            return;
+        }
         let snapshot = self.editor.snapshot();
         let scope = self.scope();
-        if self.recovery.is_none() && self.recovery_error.is_none()
-            && self.coverage != Some(snapshot.generation) && self.schedule.recovery_due(now, force)
+        if self.recovery.is_none()
+            && self.recovery_error.is_none()
+            && self.coverage != Some(snapshot.generation)
+            && self.schedule.recovery_due(now, force)
         {
             let draft = self.live_snapshot();
             let requested = self.recovery_id;
-            match submit(scope, Command::SaveRecoveryDraft { draft: draft.clone(), recovery_id: requested }) {
-                Ok(id) => self.recovery = Some(RecoveryFlight { id, draft, requested }),
+            match submit(
+                scope,
+                Command::SaveRecoveryDraft {
+                    draft: draft.clone(),
+                    recovery_id: requested,
+                },
+            ) {
+                Ok(id) => {
+                    self.recovery = Some(RecoveryFlight {
+                        id,
+                        draft,
+                        requested,
+                    })
+                }
                 Err(SubmitError::QueueFull) => {}
                 Err(_) => self.recovery_error = Some(ErrorCode::WorkerUnavailable),
             }
         }
         if self.save.is_none() && self.save_error.is_none() && self.schedule.save_due(now, force) {
             let request = SaveBodyRequest {
-                id: self.note, expected: self.base.clone(), session_id: self.session,
-                generation: snapshot.generation, recovery_id: self.recovery_id, body: snapshot.body,
+                id: self.note,
+                expected: self.base.clone(),
+                session_id: self.session,
+                generation: snapshot.generation,
+                recovery_id: self.recovery_id,
+                body: snapshot.body,
             };
             match submit(scope, Command::SaveBody(request.clone())) {
                 Ok(id) => self.save = Some(SaveFlight { id, request }),
                 Err(SubmitError::QueueFull) => {}
-                Err(_) => self.save_error = Some(error(ErrorCode::WorkerUnavailable, Effect::NoChange)),
+                Err(_) => {
+                    self.save_error = Some(error(ErrorCode::WorkerUnavailable, Effect::NoChange))
+                }
             }
         }
     }
@@ -223,29 +336,49 @@ impl Draft {
     /// Returns true only when this completion belongs to one of our
     /// admitted flights. Mismatched payloads are uncertainty, not success.
     pub(crate) fn complete(&mut self, completion: &Completion) -> bool {
-        if completion.request_scope != self.scope() { return false; }
-        if self.save.as_ref().is_some_and(|flight| flight.id == completion.id) {
-            let Some(flight) = self.save.take() else { return false; };
+        if completion.request_scope != self.scope() {
+            return false;
+        }
+        if self
+            .save
+            .as_ref()
+            .is_some_and(|flight| flight.id == completion.id)
+        {
+            let Some(flight) = self.save.take() else {
+                return false;
+            };
             match &completion.outcome {
-                Ok(Reply::BodySaved(receipt)) if receipt.value.id == self.note
-                    && receipt.value.session_id == self.session
-                    && receipt.value.generation == flight.request.generation
-                    && receipt.value.recovery_id == flight.request.recovery_id =>
+                Ok(Reply::BodySaved(receipt))
+                    if receipt.value.id == self.note
+                        && receipt.value.session_id == self.session
+                        && receipt.value.generation == flight.request.generation
+                        && receipt.value.recovery_id == flight.request.recovery_id =>
                 {
                     self.base = receipt.value.version.clone();
                     self.durable = flight.request.generation;
-                    self.index_warning = receipt.warnings.iter().any(|warning| warning.code == WarningCode::IndexDegraded);
-                    if receipt.warnings.iter().any(|warning| warning.code == WarningCode::RecoverySnapshotFailed) {
+                    self.index_warning = receipt
+                        .warnings
+                        .iter()
+                        .any(|warning| warning.code == WarningCode::IndexDegraded);
+                    if receipt
+                        .warnings
+                        .iter()
+                        .any(|warning| warning.code == WarningCode::RecoverySnapshotFailed)
+                    {
                         self.recovery_error = Some(ErrorCode::IoFailure);
                     }
-                    if self.coverage.is_some_and(|generation| generation <= self.durable) {
+                    if self
+                        .coverage
+                        .is_some_and(|generation| generation <= self.durable)
+                    {
                         self.coverage = None;
                     }
                     let current = self.editor.snapshot();
                     if current.generation == self.durable && current.body == flight.request.body {
                         self.schedule = Schedule::default();
                     } else if current.generation <= self.durable {
-                        self.save_error = Some(error(ErrorCode::InternalInvariant, Effect::Unknown));
+                        self.save_error =
+                            Some(error(ErrorCode::InternalInvariant, Effect::Unknown));
                     }
                 }
                 Err(failure) => self.save_error = Some(failure.clone()),
@@ -253,13 +386,22 @@ impl Draft {
             }
             return true;
         }
-        if self.recovery.as_ref().is_some_and(|flight| flight.id == completion.id) {
-            let Some(flight) = self.recovery.take() else { return false; };
+        if self
+            .recovery
+            .as_ref()
+            .is_some_and(|flight| flight.id == completion.id)
+        {
+            let Some(flight) = self.recovery.take() else {
+                return false;
+            };
             match &completion.outcome {
-                Ok(Reply::RecoverySaved { key, generation, .. })
-                    if key.library_id == self.library && key.note_id == self.note && key.session_id == self.session
-                        && *generation == flight.draft.generation
-                        && flight.requested.is_none_or(|id| id == key.recovery_id) =>
+                Ok(Reply::RecoverySaved {
+                    key, generation, ..
+                }) if key.library_id == self.library
+                    && key.note_id == self.note
+                    && key.session_id == self.session
+                    && *generation == flight.draft.generation
+                    && flight.requested.is_none_or(|id| id == key.recovery_id) =>
                 {
                     self.recovery_id = Some(key.recovery_id);
                     if *generation > self.durable {
