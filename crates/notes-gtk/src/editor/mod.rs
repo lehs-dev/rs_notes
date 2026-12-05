@@ -346,12 +346,14 @@ mod tests {
         let copied = session.copy(selected).ok().unwrap();
         assert_eq!(copied.plain, "đ😀");
         assert_eq!(copied.markdown.as_deref(), Some("**đ😀**"));
-        copy_payload(&view.clipboard(), copied, false).unwrap();
-        assert!(
-            view.clipboard()
-                .formats()
-                .contain_mime_type("text/markdown")
-        );
+        // The unpresented fixture has no Wayland input serial. Keep the
+        // actual GDK MIME round trip local so a compositor can neither
+        // cancel its selection source nor replace it with desktop content.
+        let clipboard = gtk::glib::Object::builder::<gtk::gdk::Clipboard>()
+            .property("display", view.display())
+            .build();
+        copy_payload(&clipboard, copied, false).unwrap();
+        assert!(clipboard.formats().contain_mime_type("text/markdown"));
         let receipt = session
             .apply(EditRequest {
                 expected_generation: initial.generation,
@@ -428,17 +430,6 @@ mod tests {
             snapshot.body
         );
 
-        let clipboard = view.clipboard();
-        copy_payload(
-            &clipboard,
-            notes_core::editor::ClipboardPayload {
-                plain: "đ😀".into(),
-                markdown: Some("**đ😀**".into()),
-                sanitized_html: None,
-            },
-            false,
-        )
-        .unwrap();
         let context = gtk::glib::MainContext::default();
         assert_eq!(
             context
@@ -446,6 +437,7 @@ mod tests {
                 .unwrap(),
             ("**đ😀**".into(), true)
         );
+        assert!(clipboard.is_local());
         assert_eq!(
             context
                 .block_on(paste::read(clipboard, paste::PasteMode::Plain))
