@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native projection boundary. The displayed buffer is not the save source.
 
+pub(crate) mod intent;
+
 use gtk::prelude::*;
 use notes_core::{
     api::ByteRange,
@@ -18,7 +20,7 @@ pub(crate) fn byte_char(text: &str, offset: usize) -> Option<i32> {
     i32::try_from(text.get(..offset)?.chars().count()).ok()
 }
 
-fn char_byte(text: &str, offset: i32) -> Option<usize> {
+pub(super) fn char_byte(text: &str, offset: i32) -> Option<usize> {
     text.char_indices()
         .map(|(i, _)| i)
         .chain(std::iter::once(text.len()))

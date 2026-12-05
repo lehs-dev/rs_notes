@@ -84,6 +84,7 @@ struct Shell {
     exit_without_core: bool,
     input_blocked: bool,
     native_action: usize,
+    native_intent: crate::editor::intent::NativeIntent,
     render_pending: bool,
     rejected_input: Option<String>,
     mode_button: gtk::Button,
@@ -173,6 +174,9 @@ impl Shell {
             return;
         };
         if draft.has_flights()
+            || self.rejected_input.is_some()
+            || self.render_pending
+            || self.native_action != 0
             || self.preedit.get()
             || self.transition.is_some()
             || self.transition_id.is_some()
@@ -352,6 +356,7 @@ impl Shell {
 
     fn render(&mut self) {
         self.render_pending = false;
+        self.native_intent = Default::default();
         self.rendering.set(true);
         let buffer = self.text.buffer();
         self.input_blocked = if let Some(draft) = &self.draft {
@@ -442,49 +447,48 @@ impl Shell {
     /// GTK user actions are grouped into one candidate edit (including
     /// selection replacement). Only the pure editor can commit it.
     fn reconcile_native(&mut self) {
-        if self.rendering.get() || self.native_action != 0 {
-            return;
-        }
+        if self.rendering.get() || self.native_action != 0 { return; }
+        let intent = std::mem::take(&mut self.native_intent);
         let buffer = self.text.buffer();
         let candidate = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-        let Some(draft) = &mut self.draft else {
-            return;
-        };
+        let Some(draft) = &mut self.draft else { return; };
         let snapshot = draft.editor_snapshot();
         let visible = crate::editor::visible(&snapshot);
-        if candidate.as_str() == visible {
+        if candidate.as_str() == visible { return; }
+        let accepted = intent.verify(visible, &candidate).is_some_and(|(range, inserted)| {
+            let operation = if snapshot.mode == EditorMode::Source {
+                EditOperation::ReplaceSource { range, text: inserted }
+            } else if inserted.is_empty() {
+                EditOperation::DeleteSelection
+            } else if inserted == "\n" && range.start == range.end {
+                EditOperation::SplitBlock
+            } else {
+                EditOperation::InsertText { text: inserted }
+            };
+            crate::editor::byte_char(visible, range.start).zip(crate::editor::byte_char(visible, range.end)).is_some_and(|(start, end)| {
+                draft.edit_operation(visible, start, end, operation, Instant::now()).is_ok()
+            })
+        });
+        if !accepted {
+            self.rejected_input = Some(candidate.to_string());
+            self.tell(&tr("Edit rejected; canonical draft retained. Copy rejected input before continuing."));
+        } else if snapshot.mode == EditorMode::Source && draft.body() == candidate.as_str() {
+            // The native Source buffer already reflects the accepted exact
+            // edit. No reset, no caret repositioning, no tag traversal.
             return;
         }
-        let (range, inserted) = crate::editor::difference(visible, &candidate);
-        let operation = if snapshot.mode == EditorMode::Source {
-            EditOperation::ReplaceSource {
-                range,
-                text: inserted.to_owned(),
-            }
-        } else if inserted.is_empty() {
-            EditOperation::DeleteSelection
-        } else if inserted == "\n" {
-            EditOperation::SplitBlock
-        } else {
-            EditOperation::InsertText {
-                text: inserted.to_owned(),
-            }
-        };
-        let accepted = crate::editor::byte_char(visible, range.start)
-            .zip(crate::editor::byte_char(visible, range.end))
-            .is_some_and(|(start, end)| {
-                draft
-                    .edit_operation(visible, start, end, operation, Instant::now())
-                    .is_ok()
-            });
-        if !accepted {
-            // Keep rejected input separately; never persist a rejected patch.
-            self.rejected_input = Some(candidate.to_string());
-            self.tell(&tr(
-                "Edit rejected; canonical draft retained. Copy rejected input before continuing.",
-            ));
-        }
         self.render_pending = true;
+        // Schedule outside the GTK signal stack; do not wait for the
+        // bridge's 25 ms polling interval after each accepted commit.
+        let weak = self.weak.clone();
+        gtk::glib::idle_add_local_once(move || {
+            if let Some(shell) = weak.upgrade()
+                && let Ok(mut shell) = shell.try_borrow_mut()
+                && shell.render_pending && !shell.preedit.get() && shell.native_action == 0
+            {
+                shell.render();
+            }
+        });
     }
 
     fn refresh(&mut self) {
@@ -1010,7 +1014,7 @@ impl Shell {
         if self.exit_without_core {
             return false;
         }
-        if self.render_pending && !self.preedit.get() {
+        if self.render_pending && !self.preedit.get() && self.native_action == 0 {
             self.render();
         }
         for notice in self.bridge.poll() {
@@ -1132,7 +1136,7 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
     });
     let weak = Rc::downgrade(shell);
     let rendering = shell.borrow().rendering.clone();
-    buffer.connect_insert_text(move |buffer, _, text| {
+    buffer.connect_insert_text(move |buffer, iter, text| {
         if rendering.get() {
             return;
         }
@@ -1141,6 +1145,7 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
                 return false;
             };
             if shell.can_edit() {
+                shell.native_intent.insert(iter.offset(), text);
                 true
             } else {
                 if shell.render_pending || shell.rejected_input.is_some() {
@@ -1159,13 +1164,16 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
     });
     let weak = Rc::downgrade(shell);
     let rendering = shell.borrow().rendering.clone();
-    buffer.connect_delete_range(move |buffer, _, _| {
+    buffer.connect_delete_range(move |buffer, start, end| {
         if rendering.get() {
             return;
         }
-        let accepted = weak
-            .upgrade()
-            .is_some_and(|shell| shell.try_borrow().is_ok_and(|shell| shell.can_edit()));
+        let accepted = weak.upgrade().is_some_and(|shell| {
+            let Ok(mut shell) = shell.try_borrow_mut() else { return false; };
+            if !shell.can_edit() { return false; }
+            shell.native_intent.delete(start.offset(), end.offset());
+            true
+        });
         if !accepted {
             buffer.stop_signal_emission_by_name("delete-range");
         }
@@ -1312,6 +1320,7 @@ pub(crate) fn present(app: &adw::Application) {
             exit_without_core: false,
             input_blocked: false,
             native_action: 0,
+            native_intent: Default::default(),
             render_pending: false,
             rejected_input: None,
             mode_button: mode_button.clone(),
