@@ -102,7 +102,12 @@ fn start_with_runner(
             }));
             if result.is_err() {
                 worker_shared.finish(RuntimeState::Failed);
-                event(&tx, &mut sequence, None, EventKind::WorkerFailed(ErrorCode::WorkerUnavailable));
+                event(
+                    &tx,
+                    &mut sequence,
+                    None,
+                    EventKind::WorkerFailed(ErrorCode::WorkerUnavailable),
+                );
                 // Disconnect is the authoritative fatal signal. Do not
                 // fabricate a terminal outcome for an in-flight mutation.
             }
@@ -115,7 +120,11 @@ fn start_with_runner(
     })??;
     Ok(CoreConnection {
         handle,
-        messages: CoreReceiver { rx, shared, join: Some(join) },
+        messages: CoreReceiver {
+            rx,
+            shared,
+            join: Some(join),
+        },
     })
 }
 
@@ -141,11 +150,16 @@ fn operation_event(
     epoch: Option<LibraryEpoch>,
     report: &OperationReport,
 ) {
-    event(tx, sequence, epoch, EventKind::OperationProgress {
-        operation_id: report.operation_id,
-        completed: report.completed.len() as u64,
-        total: Some((report.completed.len() + report.pending.len()) as u64),
-    });
+    event(
+        tx,
+        sequence,
+        epoch,
+        EventKind::OperationProgress {
+            operation_id: report.operation_id,
+            completed: report.completed.len() as u64,
+            total: Some((report.completed.len() + report.pending.len()) as u64),
+        },
+    );
     if report.state == OperationState::RecoveryRequired {
         event(
             tx,
@@ -176,7 +190,12 @@ fn run(mut worker: Worker, shared: &Shared, tx: &mpsc::Sender<CoreMessage>, sequ
                     RuntimeState::Failed
                 });
                 if result.is_err() {
-                    event(tx, sequence, None, EventKind::WorkerFailed(ErrorCode::WorkerUnavailable));
+                    event(
+                        tx,
+                        sequence,
+                        None,
+                        EventKind::WorkerFailed(ErrorCode::WorkerUnavailable),
+                    );
                 }
                 return;
             }
@@ -212,7 +231,12 @@ fn run(mut worker: Worker, shared: &Shared, tx: &mpsc::Sender<CoreMessage>, sequ
                         RuntimeState::Failed
                     });
                     if outcome.is_err() {
-                        event(tx, sequence, None, EventKind::WorkerFailed(ErrorCode::WorkerUnavailable));
+                        event(
+                            tx,
+                            sequence,
+                            None,
+                            EventKind::WorkerFailed(ErrorCode::WorkerUnavailable),
+                        );
                     }
                     let _ = tx.send(CoreMessage::Completed(Completion {
                         id,

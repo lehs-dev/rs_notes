@@ -137,7 +137,9 @@ impl Shared {
         if state.pending.is_empty() && state.accepting && state.maintenance_after.is_none() {
             state = self
                 .wake
-                .wait_timeout_while(state, delay, |s| s.pending.is_empty() && s.accepting && s.maintenance_after.is_none())
+                .wait_timeout_while(state, delay, |s| {
+                    s.pending.is_empty() && s.accepting && s.maintenance_after.is_none()
+                })
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
@@ -330,18 +332,27 @@ mod tests {
         let shared = Shared::new(2);
         let handle = CoreHandle::new(shared.clone());
         handle.try_submit(request(1, Command::GetSettings)).unwrap();
-        handle.try_submit(request(2, Command::GetCapabilities)).unwrap();
+        handle
+            .try_submit(request(2, Command::GetCapabilities))
+            .unwrap();
         assert!(shared.schedule_maintenance());
         assert!(!shared.schedule_maintenance());
-        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(1)));
+        assert!(
+            matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(1))
+        );
         handle.try_submit(request(3, Command::GetSettings)).unwrap();
         handle.try_submit(request(4, Command::Shutdown)).unwrap();
         assert!(!shared.schedule_maintenance());
-        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(2)));
+        assert!(
+            matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(2))
+        );
         assert!(matches!(shared.next(Duration::ZERO), Next::Maintenance));
-        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(3)));
-        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(4)));
+        assert!(
+            matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(3))
+        );
+        assert!(
+            matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(4))
+        );
         assert!(matches!(shared.next(Duration::ZERO), Next::Closed));
     }
-
 }
