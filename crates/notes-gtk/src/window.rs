@@ -92,6 +92,8 @@ struct Shell {
     rejected_input: Option<String>,
     mode_button: gtk::Button,
     editor_actions: gtk::Box,
+    find_entry: gtk::SearchEntry,
+    find_count: gtk::Label,
     rendering: Rc<Cell<bool>>,
     preedit: Rc<Cell<bool>>,
 }
@@ -389,6 +391,7 @@ impl Shell {
             false
         };
         self.rendering.set(false);
+        self.paint_find(None);
         if self.input_blocked {
             self.tell(&tr("Source projection mismatch; canonical draft retained."));
         }
@@ -507,6 +510,44 @@ impl Shell {
                 self.render();
             } else {
                 self.tell(&tr("Edit rejected; original draft retained."));
+            }
+        }
+    }
+
+    fn paint_find(&self, forward: Option<bool>) {
+        if self.preedit.get() || self.render_pending || self.native_action != 0 || self.input_blocked { return; }
+        let buffer = self.text.buffer();
+        let table = buffer.tag_table();
+        let tag = table.lookup("rs-find").unwrap_or_else(|| {
+            let tag = gtk::TextTag::new(Some("rs-find"));
+            tag.set_underline(gtk::pango::Underline::Double);
+            table.add(&tag);
+            tag
+        });
+        buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+        self.find_count.set_text("");
+        let Some(draft) = &self.draft else { return; };
+        let query = self.find_entry.text();
+        if query.is_empty() { return; }
+        let Ok(matches) = draft.find(&query) else { return; };
+        let snapshot = draft.editor_snapshot();
+        let text = crate::editor::visible(&snapshot);
+        let boundaries = text.char_indices().map(|(byte, _)| byte).chain(std::iter::once(text.len())).collect::<Vec<_>>();
+        let at = |byte| i32::try_from(boundaries.binary_search(&byte).ok()?).ok();
+        let ranges = matches.iter().filter_map(|found| Some((at(found.range.start)?, at(found.range.end)?))).collect::<Vec<_>>();
+        for (start, end) in self.anchors.native_ranges(&buffer, &ranges).into_iter().flatten() {
+            buffer.apply_tag(&tag, &buffer.iter_at_offset(start), &buffer.iter_at_offset(end));
+        }
+        self.find_count.set_text(&format!("{}: {}", tr("Matches"), matches.len()));
+        if let Some(forward) = forward {
+            let (anchor, focus) = self.offsets();
+            let Some(selection) = crate::editor::selection(&snapshot, anchor, focus) else { return; };
+            if let Some(found) = crate::editor::find::choose(&matches, selection.anchor, selection.focus, forward)
+                && let (Some(start), Some(end)) = (at(found.range.start), at(found.range.end))
+                && let Some((start, end)) = self.anchors.native_ranges(&buffer, &[(start, end)])[0]
+            {
+                buffer.select_range(&buffer.iter_at_offset(end), &buffer.iter_at_offset(start));
+                self.text.scroll_to_iter(&mut buffer.iter_at_offset(start), 0.1, false, 0.0, 0.0);
             }
         }
     }
@@ -659,7 +700,8 @@ impl Shell {
             ));
         } else if snapshot.mode == EditorMode::Source && draft.body() == candidate.as_str() {
             // The native Source buffer already reflects the accepted exact
-            // edit. No reset, no caret repositioning, no tag traversal.
+            // edit. No reset or caret repositioning.
+            if !self.find_entry.text().is_empty() { self.paint_find(None); }
             return;
         }
         self.render_pending = true;
@@ -1448,6 +1490,18 @@ pub(crate) fn present(app: &adw::Application) {
         editor_actions.append(action);
     }
     root.append(&editor_actions);
+    let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let find_entry = gtk::SearchEntry::new();
+    find_entry.set_placeholder_text(Some(&tr("Find in note")));
+    find_entry.set_hexpand(true);
+    let find_count = gtk::Label::new(None);
+    let find_next = button("Next match");
+    let find_prev = button("Previous match");
+    find_row.append(&find_entry);
+    find_row.append(&find_count);
+    find_row.append(&find_prev);
+    find_row.append(&find_next);
+    root.append(&find_row);
     let copy_rejected = button("Copy and clear rejected input");
     root.append(&copy_rejected);
     let message = gtk::Label::new(Some(&tr("Starting core…")));
@@ -1533,6 +1587,8 @@ pub(crate) fn present(app: &adw::Application) {
             rejected_input: None,
             mode_button: mode_button.clone(),
             editor_actions: editor_actions.clone(),
+            find_entry: find_entry.clone(),
+            find_count: find_count.clone(),
             rendering: Rc::new(Cell::new(false)),
             preedit: Rc::new(Cell::new(false)),
         })
@@ -1813,6 +1869,16 @@ pub(crate) fn present(app: &adw::Application) {
             }
         }
     });
+    let weak = Rc::downgrade(&shell);
+    find_entry.connect_search_changed(move |_| {
+        if let Some(shell) = weak.upgrade() { shell.borrow().paint_find(None); }
+    });
+    for (button, forward) in [(find_next, true), (find_prev, false)] {
+        let weak = Rc::downgrade(&shell);
+        button.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() { shell.borrow().paint_find(Some(forward)); }
+        });
+    }
     wire_input(&shell);
     shell.borrow().update_controls();
     gtk::glib::timeout_add_local(Duration::from_millis(25), move || {

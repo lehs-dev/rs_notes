@@ -3,6 +3,7 @@
 
 pub(crate) mod anchors;
 pub(crate) mod intent;
+pub(crate) mod find;
 pub(crate) mod paste;
 
 use gtk::prelude::*;

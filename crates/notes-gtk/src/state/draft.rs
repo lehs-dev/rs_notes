@@ -6,7 +6,7 @@ use notes_core::{
     api::*,
     editor::{
         ClipboardPayload, CoordinateSpace, EditOperation, EditRequest, EditorSession,
-        EditorSnapshot, Selection,
+        EditorSnapshot, Selection, TextMatch,
     },
 };
 use std::time::{Duration, Instant};
@@ -313,6 +313,10 @@ impl Draft {
 
     pub(crate) fn mode(&self) -> EditorMode {
         self.current_mode
+    }
+
+    pub(crate) fn find(&self, query: &str) -> Result<Vec<TextMatch>, ErrorCode> {
+        self.editor.find(query).map_err(|error| error.code)
     }
 
     pub(crate) fn edit_operation(
