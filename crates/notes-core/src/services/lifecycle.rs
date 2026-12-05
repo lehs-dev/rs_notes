@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     api::{
-        AffectedIdentity, AffectedItem, AffectedVersion, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning,
+        AffectedIdentity, AffectedVersion, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning,
         DestructiveIntent, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportDraftSource,
         ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, ImportItem, ImportReport,
         IndexStatus, LibraryIssue, ListScope, MutationReceipt, NoteId, NoteList, NoteLocation,
@@ -692,24 +692,8 @@ impl Lifecycle {
     pub(crate) fn execute_destructive(&mut self, plan: &PlannedAction, now: Timestamp) -> Result<MutationReceipt<OperationReport>, CoreError> {
         self.revalidate_destructive(plan)?;
         match &plan.intent {
-            DestructiveIntent::TrashNote { id, expected } => {
-                let receipt = self.trash_note(*id, expected, now)?;
-                let op = OperationId::generate()?;
-                Ok(MutationReceipt {
-                    catalog_generation: receipt.catalog_generation,
-                    warnings: receipt.warnings,
-                    value: OperationReport { operation_id: op, state: OperationState::Complete, completed: vec![AffectedItem::Note(*id)], pending: Vec::new(), failures: Vec::new() },
-                })
-            }
-            DestructiveIntent::PurgeNote { id, expected } => {
-                let receipt = self.purge_note(*id, expected)?;
-                let op = OperationId::generate()?;
-                Ok(MutationReceipt {
-                    catalog_generation: receipt.catalog_generation,
-                    warnings: receipt.warnings,
-                    value: OperationReport { operation_id: op, state: OperationState::Complete, completed: vec![AffectedItem::Note(*id)], pending: Vec::new(), failures: Vec::new() },
-                })
-            }
+            DestructiveIntent::TrashNote { id, .. } => self.execute_batch(BatchAction::TrashNote(*id), &plan.affected, now),
+            DestructiveIntent::PurgeNote { id, .. } => self.execute_batch(BatchAction::PurgeNote(*id), &plan.affected, now),
             DestructiveIntent::DeleteFolder { id, .. } => self.execute_batch(BatchAction::DeleteFolder(*id), &plan.affected, now),
             DestructiveIntent::EmptyTrash => self.execute_batch(BatchAction::EmptyTrash, &plan.affected, now),
         }

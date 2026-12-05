@@ -62,6 +62,8 @@ pub(crate) enum ExportAuthorization {
 
 #[derive(Clone, Copy)]
 pub(crate) enum BatchAction {
+    TrashNote(NoteId),
+    PurgeNote(NoteId),
     DeleteFolder(FolderId),
     EmptyTrash,
     Expired,

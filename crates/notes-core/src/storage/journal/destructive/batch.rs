@@ -68,7 +68,7 @@ impl FolderStep {
 
 #[derive(Clone)]
 enum Step {
-    Note(Record),
+    Note(Box<Record>),
     Folder(FolderStep),
 }
 
@@ -94,7 +94,7 @@ impl Step {
             if record.kind == Kind::Restore || record.progress != 0 || (record.kind == Kind::Trash && record.entry.is_some()) {
                 return Err(invalid());
             }
-            Ok(Self::Note(record))
+            Ok(Self::Note(Box::new(record)))
         } else {
             exact_keys(table, &["folder"])?;
             Ok(Self::Folder(FolderStep::parse(object(table, "folder")?)?))
@@ -311,7 +311,15 @@ fn replay_folder(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, st
     Ok(())
 }
 
-fn run_child(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, stamp: &mut FileStamp, original: Record, child: Record, child_stamp: FileStamp, index: usize, fault: &mut impl FnMut(Point) -> io::Result<()>) -> Result<(), CoreError> {
+struct ChildRun {
+    original: Box<Record>,
+    child: Record,
+    stamp: FileStamp,
+    index: usize,
+}
+
+fn run_child(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, stamp: &mut FileStamp, run: ChildRun, fault: &mut impl FnMut(Point) -> io::Result<()>) -> Result<(), CoreError> {
+    let ChildRun { original, child, stamp: child_stamp, index } = run;
     if !same_child(&original, &child)? || batch.folder_phase != 0 { return Err(blocked()); }
     // Callback runs after terminal disk verification, before child removal.
     replay_with_completion(root, dir, lock, child, child_stamp, |_| Ok(()), || {
@@ -338,7 +346,7 @@ fn replay(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, stamp: &m
             batch.cursor-1
         } else { return Err(blocked()); };
         let Step::Note(original) = batch.steps[index].clone() else { return Err(blocked()); };
-        run_child(root, dir, lock, batch, stamp, original, child, child_stamp, index, &mut fault)?;
+        run_child(root, dir, lock, batch, stamp, ChildRun { original, child, stamp: child_stamp, index }, &mut fault)?;
     }
     while let Some(step) = batch.steps.get(batch.cursor).cloned() {
         lock.check()?;
@@ -351,7 +359,7 @@ fn replay(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, stamp: &m
                 // The original record was bound before the first mutation.
                 let child_stamp = publish(dir, &Name::new(INTENT)?, &original.bytes()?, WriteExpectation::NoReplace)?;
                 fault(Point::ChildIntent).map_err(io_error)?;
-                run_child(root, dir, lock, batch, stamp, original.clone(), original, child_stamp, index, &mut fault)?;
+                run_child(root, dir, lock, batch, stamp, ChildRun { original: original.clone(), child: *original, stamp: child_stamp, index }, &mut fault)?;
             }
             Step::Folder(folder) => replay_folder(root, dir, lock, batch, stamp, &folder, &mut fault)?,
         }
@@ -405,6 +413,8 @@ fn prepare(library: &LockedLibrary, action: BatchAction, affected: &[AffectedVer
     let mut expected = Vec::new();
     for (&id, note) in &catalog.notes {
         let selected = match action {
+            BatchAction::TrashNote(selected) => id == selected && matches!(note.location, NoteLocation::Active(_)),
+            BatchAction::PurgeNote(selected) => id == selected && note.location == NoteLocation::Trash,
             BatchAction::DeleteFolder(_) => note.location.folder_id().is_some_and(|id| folders.contains_key(&id)),
             BatchAction::EmptyTrash => note.location == NoteLocation::Trash,
             BatchAction::Expired => note.trash.as_ref().is_some_and(|manifest| now >= manifest.deleted_at
@@ -426,10 +436,10 @@ fn prepare(library: &LockedLibrary, action: BatchAction, affected: &[AffectedVer
     for item in expected {
         match item {
             AffectedVersion::Note { id, version } => {
-                let record = if matches!(action, BatchAction::DeleteFolder(_)) {
+                let record = if matches!(action, BatchAction::DeleteFolder(_) | BatchAction::TrashNote(_)) {
                     prepare_trash(library, id, &version, now)?
                 } else { prepare_purge(library, id, &version)? };
-                steps.push(Step::Note(record));
+                steps.push(Step::Note(Box::new(record)));
             }
             AffectedVersion::Folder { id, .. } => {
                 let folder = &catalog.folders[&id];
@@ -466,4 +476,111 @@ pub(crate) fn execute(library: &mut LockedLibrary, action: BatchAction, affected
     }
     library.scan_committed().map_err(uncertain)?;
     Ok(OperationReport { operation_id: op, state: OperationState::Complete, completed, pending, failures: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        api::{FolderName, NoteId},
+        storage::{codec::note::NoteDocument, journal::{initialize_empty, open_existing}},
+    };
+    use std::{env, fs, io::{BufRead, BufReader, Write}, os::unix::{fs::DirBuilderExt, process::ExitStatusExt}, path::PathBuf, process::{Command, Stdio}};
+
+    const MARKER: &[u8] = b"CORE008 synthetic batch fixture\n";
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let base = env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
+            let path = base.join(format!("rs-notes-batch-{}", OperationId::generate().unwrap()));
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            fs::write(path.join(".fixture"), MARKER).unwrap();
+            fs::DirBuilder::new().mode(0o700).create(path.join("library")).unwrap();
+            Self(path)
+        }
+        fn root(&self) -> Dir {
+            Dir::open_root(&self.0.join("library")).unwrap()
+        }
+        fn prepare(&self) -> (FolderId, NoteId) {
+            let root = self.root();
+            let mut library = initialize_empty(&root, now(), |_| Ok(())).unwrap();
+            let folder_id = FolderId::generate().unwrap();
+            let id = NoteId::generate().unwrap();
+            let folders = root.child(&Name::new("folders").unwrap()).unwrap();
+            let folder = folders.create_child(&Name::new(folder_id.to_string()).unwrap()).unwrap();
+            let manifest = FolderManifest::create(folder_id, FolderName::new("Batch").unwrap(), now()).unwrap().bytes().unwrap();
+            publish(&folder, &Name::new(".folder.toml").unwrap(), &manifest, WriteExpectation::NoReplace).unwrap();
+            let note = NoteDocument::create(id, now(), "exact\r\n").unwrap();
+            publish(&folder, &Name::new(format!("{id}.md")).unwrap(), note.original(), WriteExpectation::NoReplace).unwrap();
+            library.scan_committed().unwrap();
+            (folder_id, id)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+    }
+    fn now() -> Timestamp { "2026-12-05T00:00:00Z".parse().unwrap() }
+
+    fn kill_at(point: Point) {
+        let fixture = Fixture::new();
+        let (folder, note) = fixture.prepare();
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "storage::journal::destructive::batch::tests::kill_probe", "--ignored", "--nocapture"])
+            .env("RS_NOTES_BATCH_CRASH_ROOT", &fixture.0)
+            .env("RS_NOTES_BATCH_CRASH_FOLDER", folder.to_string())
+            .env("RS_NOTES_BATCH_CRASH_NOTE", note.to_string())
+            .env("RS_NOTES_BATCH_CRASH_POINT", format!("{point:?}"))
+            .stdout(Stdio::piped()).spawn().unwrap();
+        let ready = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).any(|line| line.contains("CORE008_BATCH_KILL_READY"));
+        if !ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("child did not reach {point:?}");
+        }
+        child.kill().unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(9));
+        let root = fixture.root();
+        let library = open_existing(&root).unwrap();
+        assert!(!library.catalog.folders.contains_key(&folder));
+        let record = &library.catalog.notes[&note];
+        assert_eq!(record.location, NoteLocation::Trash);
+        assert_eq!(record.read(note).unwrap().note.body, "exact\r\n");
+        assert!(journal(&root).unwrap().names().unwrap().is_empty());
+        eprintln!("CORE008 folder batch SIGKILL/restart verified at {point:?}");
+    }
+
+    #[test]
+    fn folder_batch_process_kill_boundaries() {
+        for point in [Point::Intent, Point::ChildIntent, Point::ChildCommitted, Point::ChildRemoved, Point::FolderStaged, Point::FolderStageProgress, Point::FolderManifestRemoved, Point::FolderManifestProgress, Point::FolderRemoved, Point::FolderProgress, Point::JournalRemoved] {
+            kill_at(point);
+        }
+    }
+
+    #[test]
+    #[ignore = "child-only crash probe invoked by parent process-kill fixture"]
+    fn kill_probe() {
+        let path = PathBuf::from(env::var_os("RS_NOTES_BATCH_CRASH_ROOT").expect("synthetic fixture"));
+        assert!(path.file_name().unwrap().to_string_lossy().starts_with("rs-notes-batch-"));
+        assert_eq!(fs::read(path.join(".fixture")).unwrap(), MARKER);
+        let root = Dir::open_root(&path.join("library")).unwrap();
+        let mut library = open_existing(&root).unwrap();
+        let folder: FolderId = env::var("RS_NOTES_BATCH_CRASH_FOLDER").unwrap().parse().unwrap();
+        let note: NoteId = env::var("RS_NOTES_BATCH_CRASH_NOTE").unwrap().parse().unwrap();
+        let affected = [
+            AffectedVersion::Note { id: note, version: library.catalog.notes[&note].version.clone() },
+            AffectedVersion::Folder { id: folder, version: library.catalog.folders[&folder].version.clone() },
+        ];
+        let selected = env::var("RS_NOTES_BATCH_CRASH_POINT").unwrap();
+        execute(&mut library, BatchAction::DeleteFolder(folder), &affected, now(), |point| {
+            if format!("{point:?}") == selected {
+                println!("CORE008_BATCH_KILL_READY");
+                io::stdout().flush().unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                panic!("parent did not kill crash probe");
+            }
+            Ok(())
+        }).unwrap();
+        panic!("crash point not reached");
+    }
 }
