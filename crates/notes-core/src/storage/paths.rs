@@ -311,7 +311,7 @@ impl Dir {
         Ok(())
     }
 
-    /// Native path for version/origin evidence, not an I/O authority.
+    /// Verify the private directory mode without changing existing data.
     pub(super) fn require_private(&self) -> Result<(), CoreError> {
         self.revalidate()?;
         let stat = fs::fstat(self.fd()).map_err(os_error)?;
@@ -321,6 +321,7 @@ impl Dir {
         Ok(())
     }
 
+    /// Native path for version/origin evidence, not an I/O authority.
     pub(super) fn native_path(&self) -> PathBuf {
         let mut path = PathBuf::from("/");
         for component in self.root.path.components() {

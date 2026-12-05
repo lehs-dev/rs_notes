@@ -4,6 +4,7 @@
 
 pub(crate) mod manifests;
 pub(crate) mod note;
+pub(crate) mod record;
 mod yaml;
 
 use super::failure;
@@ -11,7 +12,7 @@ use crate::error::{CoreError, ErrorCode};
 
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
 
-fn invalid() -> CoreError {
+pub(crate) fn invalid() -> CoreError {
     failure(ErrorCode::CorruptMetadata)
 }
 
