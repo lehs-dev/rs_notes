@@ -4,9 +4,15 @@ use super::{failure, os_error, uncertain};
 use crate::domain::LibraryId;
 use crate::error::{CoreError, ErrorCode};
 use rustix::fd::OwnedFd;
-use rustix::fs::{self, FileType, Mode, OFlags, ResolveFlags, Stat, CWD};
+use rustix::fs::{self, CWD, FileType, Mode, OFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
-use std::{env, ffi::{OsStr, OsString}, os::unix::ffi::OsStrExt, path::{Path, PathBuf}, sync::Arc};
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Name(OsString);
@@ -15,20 +21,31 @@ impl Name {
     pub(crate) fn new(value: impl AsRef<OsStr>) -> Result<Self, CoreError> {
         let value = value.as_ref();
         let bytes = value.as_bytes();
-        if bytes.is_empty() || matches!(bytes, b"." | b"..") || bytes.contains(&b'/') || bytes.contains(&0) {
+        if bytes.is_empty()
+            || matches!(bytes, b"." | b"..")
+            || bytes.contains(&b'/')
+            || bytes.contains(&0)
+        {
             return Err(failure(ErrorCode::InvalidPath));
         }
         Ok(Self(value.to_owned()))
     }
 
-    pub(super) fn as_os_str(&self) -> &OsStr { &self.0 }
+    pub(super) fn as_os_str(&self) -> &OsStr {
+        &self.0
+    }
 }
 
 fn absolute_components(path: &Path) -> Result<Vec<Name>, CoreError> {
-    if !path.is_absolute() { return Err(failure(ErrorCode::InvalidPath)); }
-    path.as_os_str().as_bytes().split(|&byte| byte == b'/')
+    if !path.is_absolute() {
+        return Err(failure(ErrorCode::InvalidPath));
+    }
+    path.as_os_str()
+        .as_bytes()
+        .split(|&byte| byte == b'/')
         .filter(|part| !part.is_empty())
-        .map(|part| Name::new(OsStr::from_bytes(part))).collect()
+        .map(|part| Name::new(OsStr::from_bytes(part)))
+        .collect()
 }
 
 /// No environment mutation. Invalid/relative XDG entries use the standard
@@ -42,24 +59,56 @@ pub(crate) struct XdgPaths {
 
 impl XdgPaths {
     pub(crate) fn from_env() -> Result<Self, CoreError> {
-        Self::resolve(env::var_os("HOME"), env::var_os("XDG_DATA_HOME"), env::var_os("XDG_CONFIG_HOME"), env::var_os("XDG_STATE_HOME"), env::var_os("XDG_CACHE_HOME"))
+        Self::resolve(
+            env::var_os("HOME"),
+            env::var_os("XDG_DATA_HOME"),
+            env::var_os("XDG_CONFIG_HOME"),
+            env::var_os("XDG_STATE_HOME"),
+            env::var_os("XDG_CACHE_HOME"),
+        )
     }
 
-    pub(crate) fn resolve(home: Option<OsString>, data: Option<OsString>, config: Option<OsString>, state: Option<OsString>, cache: Option<OsString>) -> Result<Self, CoreError> {
-        let home = home.map(PathBuf::from).filter(|path| path.is_absolute() && absolute_components(path).is_ok());
+    pub(crate) fn resolve(
+        home: Option<OsString>,
+        data: Option<OsString>,
+        config: Option<OsString>,
+        state: Option<OsString>,
+        cache: Option<OsString>,
+    ) -> Result<Self, CoreError> {
+        let home = home
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute() && absolute_components(path).is_ok());
         let choose = |value: Option<OsString>, fallback: &str| {
-            if let Some(path) = value.map(PathBuf::from).filter(|path| path.is_absolute() && absolute_components(path).is_ok()) {
+            if let Some(path) = value
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute() && absolute_components(path).is_ok())
+            {
                 Ok(path.join("rs-notes"))
             } else {
-                Ok(home.as_ref().ok_or_else(|| failure(ErrorCode::InvalidPath))?.join(fallback).join("rs-notes"))
+                Ok(home
+                    .as_ref()
+                    .ok_or_else(|| failure(ErrorCode::InvalidPath))?
+                    .join(fallback)
+                    .join("rs-notes"))
             }
         };
-        Ok(Self { data: choose(data, ".local/share")?, config: choose(config, ".config")?, state: choose(state, ".local/state")?, cache: choose(cache, ".cache")? })
+        Ok(Self {
+            data: choose(data, ".local/share")?,
+            config: choose(config, ".config")?,
+            state: choose(state, ".local/state")?,
+            cache: choose(cache, ".cache")?,
+        })
     }
 
-    pub(crate) fn default_library(&self) -> PathBuf { self.data.join("library") }
-    pub(crate) fn settings(&self) -> PathBuf { self.config.join("settings.toml") }
-    pub(crate) fn index(&self, id: LibraryId) -> PathBuf { self.cache.join(id.to_string()).join("index.sqlite3") }
+    pub(crate) fn default_library(&self) -> PathBuf {
+        self.data.join("library")
+    }
+    pub(crate) fn settings(&self) -> PathBuf {
+        self.config.join("settings.toml")
+    }
+    pub(crate) fn index(&self, id: LibraryId) -> PathBuf {
+        self.cache.join(id.to_string()).join("index.sqlite3")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,11 +118,21 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    pub(super) fn of(stat: &Stat) -> Self { Self { device: stat.st_dev, inode: stat.st_ino } }
+    pub(super) fn of(stat: &Stat) -> Self {
+        Self {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+        }
+    }
 }
 
-const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
-const RESOLVE: ResolveFlags = ResolveFlags::BENEATH.union(ResolveFlags::NO_SYMLINKS).union(ResolveFlags::NO_XDEV);
+const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
+    .union(ResolveFlags::NO_SYMLINKS)
+    .union(ResolveFlags::NO_XDEV);
 
 struct Root {
     path: PathBuf,
@@ -102,7 +161,9 @@ pub(crate) struct Dir {
 
 fn open_absolute(path: &Path) -> Result<OwnedFd, CoreError> {
     let components = absolute_components(path)?;
-    if components.is_empty() { return Err(failure(ErrorCode::InvalidPath)); }
+    if components.is_empty() {
+        return Err(failure(ErrorCode::InvalidPath));
+    }
     let mut fd = fs::openat(CWD, "/", DIRECTORY_FLAGS, Mode::empty()).map_err(os_error)?;
     // Mount crossings before the explicitly chosen root are legitimate.
     for name in components {
@@ -111,20 +172,39 @@ fn open_absolute(path: &Path) -> Result<OwnedFd, CoreError> {
     Ok(fd)
 }
 
-fn identity(fd: &OwnedFd) -> Result<Identity, CoreError> { fs::fstat(fd).map(|stat| Identity::of(&stat)).map_err(os_error) }
+fn identity(fd: &OwnedFd) -> Result<Identity, CoreError> {
+    fs::fstat(fd)
+        .map(|stat| Identity::of(&stat))
+        .map_err(os_error)
+}
 
 impl Dir {
     pub(crate) fn open_root(path: &Path) -> Result<Self, CoreError> {
         let fd = open_absolute(path)?;
         let id = identity(&fd)?;
-        let dir = Self { root: Arc::new(Root { path: path.to_owned(), fd, identity: id }), chain: Vec::new() };
+        let dir = Self {
+            root: Arc::new(Root {
+                path: path.to_owned(),
+                fd,
+                identity: id,
+            }),
+            chain: Vec::new(),
+        };
         dir.revalidate()?;
         Ok(dir)
     }
 
-    pub(super) fn fd(&self) -> &OwnedFd { self.chain.last().map_or(&self.root.fd, |step| &step.fd) }
-    pub(crate) fn identity(&self) -> Identity { self.chain.last().map_or(self.root.identity, |step| step.identity) }
-    pub(super) fn root_identity(&self) -> Identity { self.root.identity }
+    pub(super) fn fd(&self) -> &OwnedFd {
+        self.chain.last().map_or(&self.root.fd, |step| &step.fd)
+    }
+    pub(crate) fn identity(&self) -> Identity {
+        self.chain
+            .last()
+            .map_or(self.root.identity, |step| step.identity)
+    }
+    pub(super) fn root_identity(&self) -> Identity {
+        self.root.identity
+    }
 
     pub(super) fn includes(&self, identity: Identity) -> bool {
         self.root.identity == identity || self.chain.iter().any(|step| step.identity == identity)
@@ -132,17 +212,41 @@ impl Dir {
 
     pub(crate) fn revalidate(&self) -> Result<(), CoreError> {
         let mut fd = open_absolute(&self.root.path)?;
-        if identity(&fd)? != self.root.identity { return Err(failure(ErrorCode::RevisionConflict)); }
-        for step in &self.chain {
-            fd = fs::openat2(&fd, step.name.as_os_str(), DIRECTORY_FLAGS, Mode::empty(), RESOLVE).map_err(os_error)?;
-            if identity(&fd)? != step.identity { return Err(failure(ErrorCode::RevisionConflict)); }
+        if identity(&fd)? != self.root.identity {
+            return Err(failure(ErrorCode::RevisionConflict));
         }
-        if identity(self.fd())? != self.identity() { return Err(failure(ErrorCode::RevisionConflict)); }
+        for step in &self.chain {
+            fd = fs::openat2(
+                &fd,
+                step.name.as_os_str(),
+                DIRECTORY_FLAGS,
+                Mode::empty(),
+                RESOLVE,
+            )
+            .map_err(os_error)?;
+            if identity(&fd)? != step.identity {
+                return Err(failure(ErrorCode::RevisionConflict));
+            }
+        }
+        if identity(self.fd())? != self.identity() {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
         Ok(())
     }
 
-    pub(super) fn open_entry(&self, name: &Name, flags: OFlags, mode: Mode) -> Result<OwnedFd, Errno> {
-        fs::openat2(self.fd(), name.as_os_str(), flags | OFlags::NOFOLLOW | OFlags::CLOEXEC, mode, RESOLVE)
+    pub(super) fn open_entry(
+        &self,
+        name: &Name,
+        flags: OFlags,
+        mode: Mode,
+    ) -> Result<OwnedFd, Errno> {
+        fs::openat2(
+            self.fd(),
+            name.as_os_str(),
+            flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            mode,
+            RESOLVE,
+        )
     }
 
     /// O_PATH identifies objects without opening FIFOs/devices for I/O.
@@ -153,17 +257,27 @@ impl Dir {
             Err(error) => return Err(os_error(error)),
         };
         let stat = fs::fstat(&fd).map_err(os_error)?;
-        if Identity::of(&stat).device != self.root.identity.device { return Err(failure(ErrorCode::UnsupportedFilesystem)); }
+        if Identity::of(&stat).device != self.root.identity.device {
+            return Err(failure(ErrorCode::UnsupportedFilesystem));
+        }
         Ok(Some((fd, stat)))
     }
 
     pub(crate) fn child(&self, name: &Name) -> Result<Self, CoreError> {
         self.revalidate()?;
-        let fd = self.open_entry(name, DIRECTORY_FLAGS, Mode::empty()).map_err(os_error)?;
+        let fd = self
+            .open_entry(name, DIRECTORY_FLAGS, Mode::empty())
+            .map_err(os_error)?;
         let id = identity(&fd)?;
-        if id.device != self.root.identity.device { return Err(failure(ErrorCode::UnsupportedFilesystem)); }
+        if id.device != self.root.identity.device {
+            return Err(failure(ErrorCode::UnsupportedFilesystem));
+        }
         let mut result = self.clone();
-        result.chain.push(Step { name: name.clone(), fd: Arc::new(fd), identity: id });
+        result.chain.push(Step {
+            name: name.clone(),
+            fd: Arc::new(fd),
+            identity: id,
+        });
         result.revalidate()?;
         Ok(result)
     }
@@ -198,22 +312,41 @@ pub(super) fn regular(stat: &Stat) -> Result<(), CoreError> {
 }
 
 pub(super) fn same_stat(a: &Stat, b: &Stat) -> bool {
-    Identity::of(a) == Identity::of(b) && a.st_mode == b.st_mode && a.st_nlink == b.st_nlink
-        && a.st_size == b.st_size && a.st_mtime == b.st_mtime && a.st_mtime_nsec == b.st_mtime_nsec
-        && a.st_ctime == b.st_ctime && a.st_ctime_nsec == b.st_ctime_nsec
+    Identity::of(a) == Identity::of(b)
+        && a.st_mode == b.st_mode
+        && a.st_nlink == b.st_nlink
+        && a.st_size == b.st_size
+        && a.st_mtime == b.st_mtime
+        && a.st_mtime_nsec == b.st_mtime_nsec
+        && a.st_ctime == b.st_ctime
+        && a.st_ctime_nsec == b.st_ctime_nsec
 }
 
 /// Check the opened object against a held O_PATH identity, not a path
 /// string. O_NONBLOCK/O_NOCTTY prevent blocking FIFO/terminal opens if an
 /// uncooperative actor replaces an entry between checks.
-pub(super) fn open_regular(dir: &Dir, name: &Name, flags: OFlags) -> Result<Option<(OwnedFd, Stat)>, CoreError> {
+pub(super) fn open_regular(
+    dir: &Dir,
+    name: &Name,
+    flags: OFlags,
+) -> Result<Option<(OwnedFd, Stat)>, CoreError> {
     dir.revalidate()?;
-    let Some((_held, prior)) = dir.entry(name)? else { return Ok(None); };
+    let Some((_held, prior)) = dir.entry(name)? else {
+        return Ok(None);
+    };
     regular(&prior)?;
-    let fd = dir.open_entry(name, flags | OFlags::NONBLOCK | OFlags::NOCTTY, Mode::empty()).map_err(os_error)?;
+    let fd = dir
+        .open_entry(
+            name,
+            flags | OFlags::NONBLOCK | OFlags::NOCTTY,
+            Mode::empty(),
+        )
+        .map_err(os_error)?;
     let observed = fs::fstat(&fd).map_err(os_error)?;
     regular(&observed)?;
-    if !same_stat(&prior, &observed) { return Err(failure(ErrorCode::RevisionConflict)); }
+    if !same_stat(&prior, &observed) {
+        return Err(failure(ErrorCode::RevisionConflict));
+    }
     dir.revalidate()?;
     Ok(Some((fd, observed)))
 }

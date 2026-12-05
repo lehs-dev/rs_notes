@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Atomic publication and no-replace moves. A successful receipt follows
 //! file and parent-directory sync; failures after publication are uncertain.
-use super::{failure, io_error, os_error, rename_error, uncertain};
 use super::paths::{Dir, Identity, Name, open_regular, regular, same_stat};
+use super::{failure, io_error, os_error, rename_error, uncertain};
 use crate::domain::{OperationId, Revision};
 use crate::error::{CoreError, Effect, ErrorCode, RecoveryHint};
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, Stat};
-use std::{fs::File, io::{self, Read, Write}};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FileStamp {
@@ -22,7 +25,16 @@ pub(crate) struct FileStamp {
 
 impl FileStamp {
     fn new(parent: &Dir, name: &Name, stat: &Stat, revision: Revision) -> Self {
-        Self { parent: parent.identity(), name: name.clone(), identity: Identity::of(stat), revision, mode: Mode::from_raw_mode(stat.st_mode), size: stat.st_size, modified: (stat.st_mtime, stat.st_mtime_nsec), changed: (stat.st_ctime, stat.st_ctime_nsec) }
+        Self {
+            parent: parent.identity(),
+            name: name.clone(),
+            identity: Identity::of(stat),
+            revision,
+            mode: Mode::from_raw_mode(stat.st_mode),
+            size: stat.st_size,
+            modified: (stat.st_mtime, stat.st_mtime_nsec),
+            changed: (stat.st_ctime, stat.st_ctime_nsec),
+        }
     }
 }
 
@@ -32,15 +44,22 @@ pub(crate) struct FileSnapshot {
 }
 
 pub(crate) fn inspect(dir: &Dir, name: &Name) -> Result<Option<FileSnapshot>, CoreError> {
-    let Some((fd, before)) = open_regular(dir, name, OFlags::RDONLY)? else { return Ok(None); };
+    let Some((fd, before)) = open_regular(dir, name, OFlags::RDONLY)? else {
+        return Ok(None);
+    };
     let mut file = File::from(fd);
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(io_error)?;
     let after = fs::fstat(&file).map_err(os_error)?;
     regular(&after)?;
     dir.revalidate()?;
-    let Some((_current_fd, current)) = dir.entry(name)? else { return Err(failure(ErrorCode::RevisionConflict)); };
-    if !same_stat(&before, &after) || !same_stat(&after, &current) || u64::try_from(after.st_size).ok() != u64::try_from(bytes.len()).ok() {
+    let Some((_current_fd, current)) = dir.entry(name)? else {
+        return Err(failure(ErrorCode::RevisionConflict));
+    };
+    if !same_stat(&before, &after)
+        || !same_stat(&after, &current)
+        || u64::try_from(after.st_size).ok() != u64::try_from(bytes.len()).ok()
+    {
         return Err(failure(ErrorCode::RevisionConflict));
     }
     let stamp = FileStamp::new(dir, name, &after, Revision::of_bytes(&bytes));
@@ -71,12 +90,19 @@ fn check_expected(dir: &Dir, name: &Name, expected: &WriteExpectation) -> Result
     dir.revalidate()?;
     match expected {
         WriteExpectation::NoReplace => {
-            if dir.entry(name)?.is_some() { return Err(failure(ErrorCode::NameCollision)); }
+            if dir.entry(name)?.is_some() {
+                return Err(failure(ErrorCode::NameCollision));
+            }
         }
         WriteExpectation::Replace(stamp) => {
-            if stamp.parent != dir.identity() || &stamp.name != name { return Err(failure(ErrorCode::RevisionConflict)); }
-            let observed = inspect(dir, name)?.ok_or_else(|| failure(ErrorCode::RevisionConflict))?;
-            if observed.stamp != *stamp { return Err(failure(ErrorCode::RevisionConflict)); }
+            if stamp.parent != dir.identity() || &stamp.name != name {
+                return Err(failure(ErrorCode::RevisionConflict));
+            }
+            let observed =
+                inspect(dir, name)?.ok_or_else(|| failure(ErrorCode::RevisionConflict))?;
+            if observed.stamp != *stamp {
+                return Err(failure(ErrorCode::RevisionConflict));
+            }
         }
     }
     Ok(())
@@ -92,7 +118,13 @@ impl Staged {
     fn create(dir: &Dir) -> Result<Self, CoreError> {
         let name = Name::new(format!(".rs-notes-stage-{}", OperationId::generate()?))?;
         dir.revalidate()?;
-        let fd = dir.open_entry(&name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL, Mode::RUSR | Mode::WUSR).map_err(os_error)?;
+        let fd = dir
+            .open_entry(
+                &name,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(os_error)?;
         let stat = fs::fstat(&fd).map_err(|error| {
             let mut error = os_error(error);
             // Without an identity, never attempt to unlink the path.
@@ -100,15 +132,23 @@ impl Staged {
             error
         })?;
         regular(&stat)?;
-        Ok(Self { name, identity: Identity::of(&stat), file: File::from(fd) })
+        Ok(Self {
+            name,
+            identity: Identity::of(&stat),
+            file: File::from(fd),
+        })
     }
 
     fn verify(&self, dir: &Dir) -> Result<(), CoreError> {
         dir.revalidate()?;
         let stat = fs::fstat(&self.file).map_err(os_error)?;
         regular(&stat)?;
-        let Some((_held, current)) = dir.entry(&self.name)? else { return Err(failure(ErrorCode::RevisionConflict)); };
-        if Identity::of(&stat) != self.identity || !same_stat(&stat, &current) { return Err(failure(ErrorCode::RevisionConflict)); }
+        let Some((_held, current)) = dir.entry(&self.name)? else {
+            return Err(failure(ErrorCode::RevisionConflict));
+        };
+        if Identity::of(&stat) != self.identity || !same_stat(&stat, &current) {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
         Ok(())
     }
 
@@ -122,7 +162,9 @@ impl Staged {
     }
 
     fn prepublication_failure(&self, dir: &Dir, mut error: CoreError) -> CoreError {
-        if self.discard(dir).is_err() { error.recovery = RecoveryHint::ReopenLibrary; }
+        if self.discard(dir).is_err() {
+            error.recovery = RecoveryHint::ReopenLibrary;
+        }
         error
     }
 }
@@ -132,7 +174,10 @@ impl Staged {
 /// are NoChange to the authoritative object; after rename, Unknown until
 /// an explicit reread/reconciliation. Never retry a failed rename blindly.
 pub(crate) fn atomic_write(
-    dir: &Dir, name: &Name, bytes: &[u8], expected: WriteExpectation,
+    dir: &Dir,
+    name: &Name,
+    bytes: &[u8],
+    expected: WriteExpectation,
     mut fault: impl FnMut(WriteStage) -> io::Result<()>,
 ) -> Result<FileStamp, CoreError> {
     check_expected(dir, name, &expected)?;
@@ -160,15 +205,30 @@ pub(crate) fn atomic_write(
         staged.verify(dir)?;
         Ok(())
     })();
-    if let Err(error) = prepublication { return Err(staged.prepublication_failure(dir, error)); }
+    if let Err(error) = prepublication {
+        return Err(staged.prepublication_failure(dir, error));
+    }
 
     let published = match expected {
-        WriteExpectation::NoReplace => fs::renameat_with(dir.fd(), staged.name.as_os_str(), dir.fd(), name.as_os_str(), RenameFlags::NOREPLACE),
-        WriteExpectation::Replace(_) => fs::renameat(dir.fd(), staged.name.as_os_str(), dir.fd(), name.as_os_str()),
+        WriteExpectation::NoReplace => fs::renameat_with(
+            dir.fd(),
+            staged.name.as_os_str(),
+            dir.fd(),
+            name.as_os_str(),
+            RenameFlags::NOREPLACE,
+        ),
+        WriteExpectation::Replace(_) => fs::renameat(
+            dir.fd(),
+            staged.name.as_os_str(),
+            dir.fd(),
+            name.as_os_str(),
+        ),
     };
     if let Err(errno) = published {
         let error = rename_error(errno);
-        if error.effect == Effect::Unknown { return Err(error); }
+        if error.effect == Effect::Unknown {
+            return Err(error);
+        }
         return Err(staged.prepublication_failure(dir, error));
     }
 
@@ -178,7 +238,9 @@ pub(crate) fn atomic_write(
         dir.sync()?;
         fault(WriteStage::AfterDirectorySync).map_err(io_error)?;
         let current = inspect(dir, name)?.ok_or_else(|| failure(ErrorCode::RevisionConflict))?;
-        if current.stamp.identity != staged.identity || current.stamp.revision != Revision::of_bytes(bytes) {
+        if current.stamp.identity != staged.identity
+            || current.stamp.revision != Revision::of_bytes(bytes)
+        {
             return Err(failure(ErrorCode::RevisionConflict));
         }
         Ok(current.stamp)
@@ -187,8 +249,12 @@ pub(crate) fn atomic_write(
 }
 
 fn same_root(source: &Dir, destination: &Dir) -> Result<(), CoreError> {
-    if source.identity().device != destination.identity().device { return Err(failure(ErrorCode::UnsupportedFilesystem)); }
-    if source.root_identity() != destination.root_identity() { return Err(failure(ErrorCode::InvalidPath)); }
+    if source.identity().device != destination.identity().device {
+        return Err(failure(ErrorCode::UnsupportedFilesystem));
+    }
+    if source.root_identity() != destination.root_identity() {
+        return Err(failure(ErrorCode::InvalidPath));
+    }
     source.revalidate()?;
     destination.revalidate()?;
     Ok(())
@@ -196,43 +262,84 @@ fn same_root(source: &Dir, destination: &Dir) -> Result<(), CoreError> {
 
 fn sync_move(source: &Dir, destination: &Dir) -> Result<(), CoreError> {
     destination.sync()?;
-    if source.identity() != destination.identity() { source.sync()?; }
+    if source.identity() != destination.identity() {
+        source.sync()?;
+    }
     source.revalidate()?;
     destination.revalidate()?;
     Ok(())
 }
 
-pub(crate) fn move_file(source: &Dir, name: &Name, expected: &FileStamp, destination: &Dir, new_name: &Name) -> Result<FileStamp, CoreError> {
+pub(crate) fn move_file(
+    source: &Dir,
+    name: &Name,
+    expected: &FileStamp,
+    destination: &Dir,
+    new_name: &Name,
+) -> Result<FileStamp, CoreError> {
     same_root(source, destination)?;
     check_expected(source, name, &WriteExpectation::Replace(expected.clone()))?;
     check_expected(destination, new_name, &WriteExpectation::NoReplace)?;
     source.revalidate()?;
     destination.revalidate()?;
-    fs::renameat_with(source.fd(), name.as_os_str(), destination.fd(), new_name.as_os_str(), RenameFlags::NOREPLACE).map_err(rename_error)?;
+    fs::renameat_with(
+        source.fd(),
+        name.as_os_str(),
+        destination.fd(),
+        new_name.as_os_str(),
+        RenameFlags::NOREPLACE,
+    )
+    .map_err(rename_error)?;
     let finish = (|| {
         sync_move(source, destination)?;
-        if source.entry(name)?.is_some() { return Err(failure(ErrorCode::RevisionConflict)); }
-        let snapshot = inspect(destination, new_name)?.ok_or_else(|| failure(ErrorCode::RevisionConflict))?;
-        if snapshot.stamp.identity != expected.identity || snapshot.stamp.revision != expected.revision { return Err(failure(ErrorCode::RevisionConflict)); }
+        if source.entry(name)?.is_some() {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
+        let snapshot =
+            inspect(destination, new_name)?.ok_or_else(|| failure(ErrorCode::RevisionConflict))?;
+        if snapshot.stamp.identity != expected.identity
+            || snapshot.stamp.revision != expected.revision
+        {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
         Ok(snapshot.stamp)
     })();
     finish.map_err(uncertain)
 }
 
-pub(crate) fn move_directory(source: &Dir, name: &Name, expected: &Dir, destination: &Dir, new_name: &Name) -> Result<Dir, CoreError> {
+pub(crate) fn move_directory(
+    source: &Dir,
+    name: &Name,
+    expected: &Dir,
+    destination: &Dir,
+    new_name: &Name,
+) -> Result<Dir, CoreError> {
     same_root(source, destination)?;
     expected.revalidate()?;
     let child = source.child(name)?;
-    if child.identity() != expected.identity() { return Err(failure(ErrorCode::RevisionConflict)); }
-    if destination.includes(child.identity()) { return Err(failure(ErrorCode::FolderCycle)); }
+    if child.identity() != expected.identity() {
+        return Err(failure(ErrorCode::RevisionConflict));
+    }
+    if destination.includes(child.identity()) {
+        return Err(failure(ErrorCode::FolderCycle));
+    }
     check_expected(destination, new_name, &WriteExpectation::NoReplace)?;
     source.revalidate()?;
     destination.revalidate()?;
     child.revalidate()?;
-    fs::renameat_with(source.fd(), name.as_os_str(), destination.fd(), new_name.as_os_str(), RenameFlags::NOREPLACE).map_err(rename_error)?;
+    fs::renameat_with(
+        source.fd(),
+        name.as_os_str(),
+        destination.fd(),
+        new_name.as_os_str(),
+        RenameFlags::NOREPLACE,
+    )
+    .map_err(rename_error)?;
     let finish = (|| {
         let moved = destination.child(new_name)?;
-        if moved.identity() != child.identity() || source.entry(name)?.is_some() { return Err(failure(ErrorCode::RevisionConflict)); }
+        if moved.identity() != child.identity() || source.entry(name)?.is_some() {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
         moved.sync()?;
         sync_move(source, destination)?;
         Ok(moved)

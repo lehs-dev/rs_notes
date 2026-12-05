@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Stable, cooperative OS lock. Never truncate, replace or unlink lock.
-use super::{failure, os_error, uncertain};
 use super::paths::{Dir, Identity, Name, open_regular, regular};
+use super::{failure, os_error, uncertain};
 use crate::error::{CoreError, ErrorCode};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
@@ -23,7 +23,11 @@ impl StableLock {
     pub(crate) fn acquire(directory: &Dir) -> Result<Self, CoreError> {
         let name = Name::new("lock")?;
         directory.revalidate()?;
-        let fd = match directory.open_entry(&name, OFlags::RDWR | OFlags::CREATE | OFlags::EXCL, PRIVATE) {
+        let fd = match directory.open_entry(
+            &name,
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL,
+            PRIVATE,
+        ) {
             Ok(fd) => {
                 let finish = (|| {
                     regular(&fs::fstat(&fd).map_err(os_error)?)?;
@@ -34,16 +38,31 @@ impl StableLock {
                 })();
                 finish.map_err(uncertain)?
             }
-            Err(Errno::EXIST) => open_regular(directory, &name, OFlags::RDWR)?.ok_or_else(|| failure(ErrorCode::RevisionConflict))?.0,
+            Err(Errno::EXIST) => {
+                open_regular(directory, &name, OFlags::RDWR)?
+                    .ok_or_else(|| failure(ErrorCode::RevisionConflict))?
+                    .0
+            }
             Err(error) => return Err(os_error(error)),
         };
         let stat = fs::fstat(&fd).map_err(os_error)?;
         regular(&stat)?;
-        if Mode::from_raw_mode(stat.st_mode) != PRIVATE { return Err(failure(ErrorCode::PermissionDenied)); }
+        if Mode::from_raw_mode(stat.st_mode) != PRIVATE {
+            return Err(failure(ErrorCode::PermissionDenied));
+        }
         fs::flock(&fd, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
-            if error == Errno::AGAIN { failure(ErrorCode::LibraryLocked) } else { os_error(error) }
+            if error == Errno::AGAIN {
+                failure(ErrorCode::LibraryLocked)
+            } else {
+                os_error(error)
+            }
         })?;
-        let lock = Self { directory: directory.clone(), name, identity: Identity::of(&stat), fd };
+        let lock = Self {
+            directory: directory.clone(),
+            name,
+            identity: Identity::of(&stat),
+            fd,
+        };
         lock.check()?;
         Ok(lock)
     }
@@ -52,12 +71,16 @@ impl StableLock {
     /// mutation. Dropping the descriptor releases only this process's lock.
     pub(crate) fn check(&self) -> Result<(), CoreError> {
         self.directory.revalidate()?;
-        let Some((_held, path)) = self.directory.entry(&self.name)? else { return Err(failure(ErrorCode::RevisionConflict)); };
+        let Some((_held, path)) = self.directory.entry(&self.name)? else {
+            return Err(failure(ErrorCode::RevisionConflict));
+        };
         let fd = fs::fstat(&self.fd).map_err(os_error)?;
         regular(&path)?;
         regular(&fd)?;
-        if Identity::of(&path) != self.identity || Identity::of(&fd) != self.identity
-            || Mode::from_raw_mode(path.st_mode) != PRIVATE {
+        if Identity::of(&path) != self.identity
+            || Identity::of(&fd) != self.identity
+            || Mode::from_raw_mode(path.st_mode) != PRIVATE
+        {
             return Err(failure(ErrorCode::RevisionConflict));
         }
         Ok(())

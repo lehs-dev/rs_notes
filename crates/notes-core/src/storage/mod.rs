@@ -9,7 +9,10 @@ mod atomic;
 mod lock;
 mod paths;
 
-pub(crate) use atomic::{FileSnapshot, FileStamp, WriteExpectation, WriteStage, atomic_write, inspect, move_file, move_directory};
+pub(crate) use atomic::{
+    FileSnapshot, FileStamp, WriteExpectation, WriteStage, atomic_write, inspect, move_directory,
+    move_file,
+};
 pub(crate) use lock::StableLock;
 pub(crate) use paths::{Dir, Identity, Name, XdgPaths};
 
@@ -18,14 +21,24 @@ use rustix::io::Errno;
 use std::io;
 
 pub(super) fn failure(code: ErrorCode) -> CoreError {
-    CoreError { code, effect: Effect::NoChange, context: Default::default(), recovery: RecoveryHint::RetryAfterCheck }
+    CoreError {
+        code,
+        effect: Effect::NoChange,
+        context: Default::default(),
+        recovery: RecoveryHint::RetryAfterCheck,
+    }
 }
 
 pub(super) fn os_error(error: Errno) -> CoreError {
-    let mut result = CoreError::from_io(&io::Error::from_raw_os_error(error.raw_os_error()), Effect::NoChange);
+    let mut result = CoreError::from_io(
+        &io::Error::from_raw_os_error(error.raw_os_error()),
+        Effect::NoChange,
+    );
     result.code = match error {
         Errno::LOOP | Errno::NOTDIR | Errno::NAMETOOLONG => ErrorCode::InvalidPath,
-        Errno::XDEV | Errno::NOSYS | Errno::NOTSUP | Errno::INVAL => ErrorCode::UnsupportedFilesystem,
+        Errno::XDEV | Errno::NOSYS | Errno::NOTSUP | Errno::INVAL => {
+            ErrorCode::UnsupportedFilesystem
+        }
         Errno::EXIST => ErrorCode::NameCollision,
         Errno::AGAIN | Errno::BUSY => ErrorCode::Busy,
         _ => result.code,
@@ -48,7 +61,20 @@ pub(super) fn uncertain(mut error: CoreError) -> CoreError {
 // For any other rename error, retain evidence and require reconciliation.
 pub(super) fn rename_error(error: Errno) -> CoreError {
     let result = os_error(error);
-    if matches!(error, Errno::EXIST | Errno::XDEV | Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::INVAL | Errno::NOSYS | Errno::NOTSUP | Errno::ACCESS | Errno::PERM | Errno::BUSY) {
+    if matches!(
+        error,
+        Errno::EXIST
+            | Errno::XDEV
+            | Errno::NOENT
+            | Errno::NOTDIR
+            | Errno::LOOP
+            | Errno::INVAL
+            | Errno::NOSYS
+            | Errno::NOTSUP
+            | Errno::ACCESS
+            | Errno::PERM
+            | Errno::BUSY
+    ) {
         result
     } else {
         uncertain(result)
