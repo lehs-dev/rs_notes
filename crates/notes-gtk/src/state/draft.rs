@@ -16,6 +16,7 @@ const RECOVERY_MAX: Duration = Duration::from_secs(2);
 pub(crate) enum SaveStatus {
     Clean,
     Dirty,
+    Recovered,
     Saving,
     Error(ErrorCode),
     Conflict,
@@ -89,6 +90,7 @@ pub(crate) struct Draft {
     save_error: Option<CoreError>,
     recovery_error: Option<ErrorCode>,
     worker_failed: bool,
+    recovery_hold: bool,
     index_warning: bool,
 }
 
@@ -136,6 +138,7 @@ impl Draft {
             save_error: None,
             recovery_error: None,
             worker_failed: false,
+            recovery_hold: false,
             index_warning: false,
         })
     }
@@ -160,6 +163,31 @@ impl Draft {
         !self.dirty() && self.save.is_none() && self.recovery.is_none()
     }
 
+    pub(crate) fn has_flights(&self) -> bool {
+        self.save.is_some() || self.recovery.is_some()
+    }
+
+    /// Explicit recovery loads a fresh session against the current
+    /// authoritative base. Opening a historical snapshot is NOT consent
+    /// to overwrite the note; Save / retry is required to lift this hold.
+    pub(crate) fn recover(&mut self, recovered: &RecoveryDraft, now: Instant) -> Result<(), ErrorCode> {
+        let summary = &recovered.summary;
+        if summary.origin_status != RecoveryOriginStatus::Matching
+            || summary.key.library_id != self.library
+            || summary.key.note_id != self.note
+            || summary.base_revision != self.base.revision()
+            || summary.base_location != self.base.location()
+            || Revision::of_bytes(recovered.body.as_bytes()) != recovered.body_sha256
+        {
+            return Err(ErrorCode::RevisionConflict);
+        }
+        let prior = self.body();
+        let end = i32::try_from(prior.chars().count()).map_err(|_| ErrorCode::InvalidInput)?;
+        self.committed_replace(&prior, 0, end, &recovered.body, now)?;
+        self.recovery_hold = self.dirty();
+        Ok(())
+    }
+
     pub(crate) fn save_status(&self) -> SaveStatus {
         if self.worker_failed {
             return SaveStatus::WorkerFailed;
@@ -179,6 +207,8 @@ impl Draft {
         }
         if self.save.is_some() {
             SaveStatus::Saving
+        } else if self.recovery_hold {
+            SaveStatus::Recovered
         } else if self.dirty() {
             SaveStatus::Dirty
         } else {
@@ -187,14 +217,14 @@ impl Draft {
     }
 
     pub(crate) fn recovery_status(&self) -> RecoveryStatus {
+        if let Some(error) = self.recovery_error {
+            return RecoveryStatus::Failed(error);
+        }
         if !self.dirty() {
             return RecoveryStatus::NotNeeded;
         }
         if self.coverage == Some(self.editor.snapshot().generation) {
             return RecoveryStatus::Available;
-        }
-        if let Some(error) = self.recovery_error {
-            return RecoveryStatus::Failed(error);
         }
         if self.recovery.is_some() {
             RecoveryStatus::Saving
@@ -257,6 +287,7 @@ impl Draft {
     }
 
     pub(crate) fn retry(&mut self) {
+        self.recovery_hold = false;
         if matches!(self.save_status(), SaveStatus::Error(_)) {
             self.save_error = None;
         }
@@ -314,7 +345,7 @@ impl Draft {
                 Err(_) => self.recovery_error = Some(ErrorCode::WorkerUnavailable),
             }
         }
-        if self.save.is_none() && self.save_error.is_none() && self.schedule.save_due(now, force) {
+        if !self.recovery_hold && self.save.is_none() && self.save_error.is_none() && self.schedule.save_due(now, force) {
             let request = SaveBodyRequest {
                 id: self.note,
                 expected: self.base.clone(),

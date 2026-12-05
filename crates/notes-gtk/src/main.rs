@@ -4,6 +4,7 @@ use adw::prelude::*;
 
 mod bridge;
 mod i18n;
+mod recovery_view;
 mod state;
 mod window;
 
