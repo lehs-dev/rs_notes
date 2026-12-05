@@ -7,7 +7,8 @@ That exception authorizes work, not a gate pass, contract change, or merge.
 ## Build from an exact candidate
 
 Use a clean disposable checkout, an installed Flatpak/flatpak-builder, and
-the repository's pinned host Rust toolchain. Install GNOME Platform/SDK 50
+the repository's pinned host Rust toolchain. Install host `elfutils` (provides
+`eu-strip` and `eu-elfcompress`) for flatpak-builder's debug symbol processing. Install GNOME Platform/SDK 50
 and the matching Freedesktop Rust extension (25.08). If unavailable, report
 the failure instead of changing the approved floor. Example with an already
 configured trusted Flathub remote:
