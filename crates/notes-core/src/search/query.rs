@@ -64,7 +64,12 @@ pub(crate) fn compile_match(text: &str) -> Result<Option<String>, CoreError> {
             return Err(invalid_query());
         }
     }
-    if !normalized.bytes().filter(|byte| *byte == b'"').count().is_multiple_of(2) {
+    if !normalized
+        .bytes()
+        .filter(|byte| *byte == b'"')
+        .count()
+        .is_multiple_of(2)
+    {
         return Err(invalid_query());
     }
     Ok((!terms.is_empty()).then(|| terms.join(" AND ")))

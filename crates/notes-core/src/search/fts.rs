@@ -359,9 +359,21 @@ mod tests {
         let hits = index.query(g, &query("dien tho")).unwrap().hits;
         assert_eq!(hits.len(), 3);
         assert_eq!(hits.last().unwrap().note_id, notes[0].note.id);
-        assert_eq!(index.query(g, &query("\"dien tho\"")).unwrap().hits.len(), 0);
-        assert_eq!(index.query(g, &query("\"dien thoai\"")).unwrap().hits.len(), 3);
-        assert!(index.query(g, &query("title:foo OR NEAR(*)")).unwrap().hits.is_empty());
+        assert_eq!(
+            index.query(g, &query("\"dien tho\"")).unwrap().hits.len(),
+            0
+        );
+        assert_eq!(
+            index.query(g, &query("\"dien thoai\"")).unwrap().hits.len(),
+            3
+        );
+        assert!(
+            index
+                .query(g, &query("title:foo OR NEAR(*)"))
+                .unwrap()
+                .hits
+                .is_empty()
+        );
     }
 
     #[test]
@@ -379,7 +391,14 @@ mod tests {
         assert_eq!(index.status(next), IndexStatus::Stale);
         assert!(index.query(next, &query("old")).is_err());
         index
-            .apply(first, next, &[IndexChange::Upsert(&new), IndexChange::Remove(other.note.id)])
+            .apply(
+                first,
+                next,
+                &[
+                    IndexChange::Upsert(&new),
+                    IndexChange::Remove(other.note.id),
+                ],
+            )
             .unwrap();
         assert_eq!(index.status(next), IndexStatus::Ready);
         assert!(index.query(next, &query("old")).unwrap().hits.is_empty());
