@@ -36,3 +36,6 @@ mod search;
 // Worker-side coordination; runtime owns composition and admission.
 #[allow(dead_code, reason = "CORE-007 services are composed by the CORE-009 runtime")]
 mod services;
+
+#[cfg(test)]
+mod lifecycle_tests;

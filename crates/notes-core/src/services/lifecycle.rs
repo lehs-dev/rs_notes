@@ -393,8 +393,9 @@ impl Lifecycle {
     }
 
     pub(crate) fn search(&mut self, query: &SearchQuery) -> Result<SearchResults, CoreError> {
-        self.refresh()?;
-        if !self.index_ok {
+        // Search reads the last committed worker view. Opening a hit still
+        // revalidates its authoritative version through StoragePort.
+        if self.view.is_none() || !self.index_ok {
             return Err(error(ErrorCode::IndexUnavailable));
         }
         self.index.query(self.generation, query)

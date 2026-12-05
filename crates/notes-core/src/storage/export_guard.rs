@@ -252,4 +252,28 @@ mod tests {
         assert!(inspect_direct(&external.join("output"), &[fixture.0.join("alias")]).is_err());
         assert_eq!(fs::read(state.join("private")).unwrap(), b"keep");
     }
+    #[test]
+    fn publication_faults_preserve_old_bytes_or_report_uncertainty() {
+        use crate::api::Effect;
+        let fixture = Fixture::new();
+        let path = fixture.0.join("result.md");
+        fs::write(&path, b"old").unwrap();
+        let prior = inspect_direct(&path, &[]).unwrap().observation();
+        let result = publish(&path, &[], &ExportAuthorization::Confirmed(prior), b"new", |stage| {
+            if stage == WriteStage::BeforeRename {
+                Err(io::Error::other("synthetic prepublication fault"))
+            } else { Ok(()) }
+        });
+        assert!(matches!(result, Err(error) if error.effect == Effect::NoChange));
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        let prior = inspect_direct(&path, &[]).unwrap().observation();
+        let result = publish(&path, &[], &ExportAuthorization::Confirmed(prior), b"new", |stage| {
+            if stage == WriteStage::BeforeDirectorySync {
+                Err(io::Error::other("synthetic postpublication fault"))
+            } else { Ok(()) }
+        });
+        assert!(matches!(result, Err(error) if error.code == ErrorCode::OutcomeUncertain && error.effect == Effect::Unknown));
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
 }
