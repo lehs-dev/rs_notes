@@ -2,6 +2,11 @@
 
 use adw::prelude::*;
 
+mod bridge;
+mod i18n;
+mod state;
+mod window;
+
 const APP_ID: &str = "io.github.lehs_dev.rs_notes";
 
 fn main() -> gtk::glib::ExitCode {
@@ -9,17 +14,9 @@ fn main() -> gtk::glib::ExitCode {
     app.connect_activate(|app| {
         if let Some(window) = app.active_window() {
             window.present();
-            return;
+        } else {
+            window::present(app);
         }
-
-        // A native smoke-test window only. Product UI belongs to later tasks.
-        let window = adw::ApplicationWindow::builder()
-            .application(app)
-            .title("RS Notes")
-            .default_width(480)
-            .default_height(320)
-            .build();
-        window.present();
     });
     app.run()
 }
