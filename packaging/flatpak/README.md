@@ -32,6 +32,21 @@ the candidate SHA. The SDK Rust extension compiler may differ from the host
 pin; verify actual versions and compatibility, do not claim exact compiler
 equivalence. Source preparation requires registry access or cached crates.
 The manifest expects the staged source directory created by this script.
+For this small PoC, `separate-locales: false` keeps the Vietnamese MO in the
+main bundle; a separate Locale extension is not required for the app catalog.
+
+## Automated packaging CI
+
+The separate Flatpak verification workflow builds the actual approved SDK,
+validates desktop/AppStream/gettext metadata, installs the generated bundle in
+a disposable runner, checks the installed files inside the sandbox, and
+checks exported static permissions. It does not change the six existing core
+CI jobs or repository branch protection. Runner failures are reported as
+failures, not bypassed by weakening sandbox settings. The PR workflow tests
+the GitHub checkout SHA (normally the PR test merge commit); record that SHA
+and the head/base SHAs. A headless sandbox file check does not launch GTK or
+prove actual portal/IME/durability behavior; G6C still needs reference-host
+evidence. No package publication is configured.
 
 Optional host metadata checks (install validators via the host package manager
 if missing; never treat a missing tool as a pass):
@@ -75,7 +90,7 @@ filesystem semantics.
 | Denial | Cancel another chooser, or revoke ONLY the synthetic document grant using document portal tooling; app must not overwrite or silently switch the existing library; report actionable failure, preserve draft/bytes |
 | Atomic storage | On granted path verify real core lock contention, no-replace rename, file AND directory sync, trash/restore/journal and restart behavior; if portal filesystem rejects primitives, fail closed, report and stop |
 | Alias safety | With synthetic managed/private roots and external destinations, prove protected-root export denial, uncertain portal aliases rejected; no direct GTK write |
-| Locale | English fallback and Vietnamese translated labels in separate launches (install the matching Locale extension/language if needed); compare actual UI, not just MO file existence |
+| Locale | English fallback and Vietnamese translated labels in separate launches (configure the OS/runtime language if needed); compare actual UI, not just MO file existence |
 | Desktop integration | Desktop entry, icon, AppStream metadata and application ID consistent; launch from GNOME app grid |
 | Cleanup | Quit; uninstall only the test installation and revoke only synthetic document grant if necessary; retain synthetic evidence; no deletion of real state |
 
