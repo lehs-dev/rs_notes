@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::mapping::{ordered, to_source, to_visible};
-use super::patch::{Patch, rich_patch, verify};
+use super::patch::{Patch, verify};
 use super::*;
 use crate::api::{DraftGeneration, ErrorCode, ProjectionGeneration};
 use crate::domain::validate_body;
@@ -18,6 +18,7 @@ struct HistoryEntry {
     source_anchor: usize,
     source_focus: usize,
     marks: Vec<Mark>,
+    disabled_marks: Vec<Mark>,
 }
 
 /// Owns one canonical draft and bounded logical history. No storage or GTK.
@@ -29,6 +30,7 @@ pub struct EditorSession {
     projection: Option<DocumentProjection>,
     selection: Selection,
     marks: Vec<Mark>,
+    disabled_marks: Vec<Mark>,
     reason: Option<EditorNotice>,
     undo: VecDeque<HistoryEntry>,
     redo: VecDeque<HistoryEntry>,
@@ -69,6 +71,7 @@ impl EditorSession {
                 draft_generation: DraftGeneration::new(0),
             },
             marks: Vec::new(),
+            disabled_marks: Vec::new(),
             reason: None,
             undo: VecDeque::new(),
             redo: VecDeque::new(),
@@ -130,6 +133,7 @@ impl EditorSession {
         self.validate_selection(selection)?;
         if self.selection != selection {
             self.marks.clear();
+            self.disabled_marks.clear();
         }
         self.selection = selection;
         Ok(())
@@ -201,6 +205,7 @@ impl EditorSession {
             source_anchor: self.source_offset(selection.anchor),
             source_focus: self.source_offset(selection.focus),
             marks: self.marks.clone(),
+            disabled_marks: self.disabled_marks.clone(),
         }
     }
 
@@ -242,6 +247,7 @@ impl EditorSession {
         self.mode = mode;
         self.reason = None;
         self.marks.clear();
+        self.disabled_marks.clear();
         self.select_source_offsets(anchor, focus);
         Ok(ModeReceipt {
             snapshot: self.snapshot(),
@@ -297,22 +303,31 @@ impl EditorSession {
             && selection.start == selection.end
             && let EditOperation::SetInlineMark { mark, enabled } = request.operation
         {
-            if enabled && !self.marks.contains(&mark) {
-                self.marks.push(mark);
+            if self.selection != request.selection {
+                self.marks.clear();
+                self.disabled_marks.clear();
             }
-            if !enabled {
+            if enabled {
+                self.disabled_marks.retain(|value| *value != mark);
+                if !self.marks.contains(&mark) { self.marks.push(mark); }
+            } else {
                 self.marks.retain(|value| *value != mark);
+                if !self.disabled_marks.contains(&mark) { self.disabled_marks.push(mark); }
             }
             self.selection = request.selection;
             return Ok(self.receipt(false, None));
         }
+        let same_selection = request.selection == self.selection;
+        let marks = if same_selection { self.marks.as_slice() } else { &[] };
+        let disabled = if same_selection { self.disabled_marks.as_slice() } else { &[] };
         let patch = match &self.projection {
-            Some(projection) => rich_patch(
+            Some(projection) => super::patch::patch_with_typing_marks(
                 &self.body,
                 projection,
                 selection,
                 &request.operation,
-                &self.marks,
+                marks,
+                disabled,
             ),
             None => self.source_patch(selection, &request.operation),
         }
@@ -322,6 +337,10 @@ impl EditorSession {
             .map_err(|code| error(code, input.clone()))?;
         validate_body(&candidate).map_err(|_| error(ErrorCode::InvalidInput, input.clone()))?;
         if candidate == self.body {
+            if !same_selection {
+                self.marks.clear();
+                self.disabled_marks.clear();
+            }
             self.selection = request.selection;
             return Ok(self.receipt(false, None));
         }
@@ -375,11 +394,17 @@ impl EditorSession {
                 projection_generation: Some(next_projection),
                 ..request.selection
             };
+        } else if let Some(caret) = patch.projected_caret && self.mode == EditorMode::Rich {
+            self.selection = Selection {
+                anchor: caret, focus: caret, coordinate_space: CoordinateSpace::Projected,
+                projection_generation: Some(next_projection), draft_generation: next_generation,
+            };
         } else {
             self.select_source_offsets(patch.caret(), patch.caret());
         }
-        if !matches!(request.operation, EditOperation::InsertText { .. }) {
+        if !same_selection || !matches!(request.operation, EditOperation::InsertText { .. }) {
             self.marks.clear();
+            self.disabled_marks.clear();
         }
         Ok(self.receipt(true, notice))
     }
@@ -424,6 +449,7 @@ impl EditorSession {
         };
         self.reason = fallback.then_some(EditorNotice::SourceOnly);
         self.marks = if fallback { Vec::new() } else { entry.marks };
+        self.disabled_marks = if fallback { Vec::new() } else { entry.disabled_marks };
         self.select_source_offsets(entry.source_anchor, entry.source_focus);
         Ok(self.receipt(true, self.reason))
     }
