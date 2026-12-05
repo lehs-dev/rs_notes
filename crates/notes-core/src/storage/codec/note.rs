@@ -23,7 +23,7 @@ pub(crate) struct NoteDocument {
 
 fn delimiter(line: &str) -> bool {
     line.strip_suffix('\n')
-        .and_then(|line| Some(line.strip_suffix('\r').unwrap_or(line)))
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
         == Some("---")
 }
 
@@ -74,10 +74,11 @@ impl NoteDocument {
         let tags = values
             .iter()
             .map(|value| {
-                if let Value::String(value) = value {
-                    if !value.is_empty() && !value.chars().any(char::is_control) {
-                        return Ok(value.clone());
-                    }
+                if let Value::String(value) = value
+                    && !value.is_empty()
+                    && !value.chars().any(char::is_control)
+                {
+                    return Ok(value.clone());
                 }
                 Err(invalid())
             })

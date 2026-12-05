@@ -6,6 +6,7 @@
 //! hardware failure are not prevented by these cooperative primitives.
 
 pub(crate) mod atomic;
+pub(crate) mod catalog;
 pub(crate) mod codec;
 pub(crate) mod lock;
 pub(crate) mod paths;

@@ -311,6 +311,42 @@ impl Dir {
         Ok(())
     }
 
+    /// Native path for version/origin evidence, not an I/O authority.
+    pub(super) fn native_path(&self) -> PathBuf {
+        let mut path = PathBuf::from("/");
+        for component in self.root.path.components() {
+            if let std::path::Component::Normal(name) = component {
+                path.push(name);
+            }
+        }
+        for step in &self.chain {
+            path.push(step.name.as_os_str());
+        }
+        path
+    }
+
+    /// Enumerate the held directory, never follow a directory entry during
+    /// enumeration. Opening a returned component still requires validation.
+    pub(super) fn names(&self) -> Result<Vec<Name>, CoreError> {
+        self.revalidate()?;
+        let mut entries = fs::Dir::read_from(self.fd()).map_err(os_error)?;
+        let mut result = Vec::new();
+        while let Some(entry) = entries.read() {
+            let entry = entry.map_err(os_error)?;
+            let bytes = entry.file_name().to_bytes();
+            if matches!(bytes, b"." | b"..") {
+                continue;
+            }
+            if result.len() >= 100_000 {
+                return Err(failure(ErrorCode::InvalidFormat));
+            }
+            result.push(Name::new(OsStr::from_bytes(bytes))?);
+        }
+        result.sort_by(|left, right| left.as_os_str().as_bytes().cmp(right.as_os_str().as_bytes()));
+        self.revalidate()?;
+        Ok(result)
+    }
+
     pub(super) fn sync(&self) -> Result<(), CoreError> {
         fs::fsync(self.fd()).map_err(os_error)
     }
