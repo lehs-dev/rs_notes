@@ -398,6 +398,8 @@ impl Shell {
         self.paint_find(None);
         if self.input_blocked {
             self.tell(&tr("Source projection mismatch; canonical draft retained."));
+        } else if self.draft.as_ref().is_some_and(|draft| draft.mode() == EditorMode::Rich && self.anchors.missing_tasks(&draft.editor_snapshot())) {
+            self.tell(&tr("Some checklist items cannot be mapped safely; use Source mode for those items."));
         }
     }
 
@@ -541,7 +543,8 @@ impl Shell {
             .copy_selection(anchor, focus)
             .ok()
             .map_or_else(String::new, |payload| payload.plain);
-        let target = crate::editor::links::target_at(&snapshot, anchor, focus).unwrap_or_default();
+        let (selected, target) = crate::editor::links::link_at(&snapshot, anchor, focus)
+            .unwrap_or_else(|| (selected, String::new()));
         let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let label = gtk::Entry::new();
         label.set_placeholder_text(Some(&tr("Link label")));

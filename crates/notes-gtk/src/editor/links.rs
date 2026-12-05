@@ -5,12 +5,12 @@
 use super::{PaintMap, char_byte, visible};
 use notes_core::editor::{DocumentNode, EditorSnapshot, NodeKind};
 
-pub(crate) fn target_at(snapshot: &EditorSnapshot, anchor: i32, focus: i32) -> Option<String> {
+pub(crate) fn link_at(snapshot: &EditorSnapshot, anchor: i32, focus: i32) -> Option<(String, String)> {
     let text = visible(snapshot);
     let start = char_byte(text, anchor.min(focus))?;
     let end = char_byte(text, anchor.max(focus))?;
     let map = PaintMap::new(snapshot);
-    fn walk(nodes: &[DocumentNode], map: &PaintMap, start: usize, end: usize) -> Option<String> {
+    fn walk(nodes: &[DocumentNode], map: &PaintMap, start: usize, end: usize) -> Option<(String, usize, usize)> {
         for node in nodes {
             if let NodeKind::Link { target } = &node.kind {
                 let spans = map.visible_spans(node.source).collect::<Vec<_>>();
@@ -19,7 +19,7 @@ pub(crate) fn target_at(snapshot: &EditorSnapshot, anchor: i32, focus: i32) -> O
                     && end <= last.end
                     && start < last.end
                 {
-                    return Some(target.clone());
+                    return Some((target.clone(), first.start, last.end));
                 }
             }
             if let Some(target) = walk(&node.children, map, start, end) {
@@ -28,7 +28,12 @@ pub(crate) fn target_at(snapshot: &EditorSnapshot, anchor: i32, focus: i32) -> O
         }
         None
     }
-    walk(&snapshot.projection.as_ref()?.blocks, &map, start, end)
+    let (target, start, end) = walk(&snapshot.projection.as_ref()?.blocks, &map, start, end)?;
+    Some((text.get(start..end)?.to_owned(), target))
+}
+
+pub(crate) fn target_at(snapshot: &EditorSnapshot, anchor: i32, focus: i32) -> Option<String> {
+    link_at(snapshot, anchor, focus).map(|(_, target)| target)
 }
 
 pub(crate) fn external_allowed(target: &str) -> bool {
@@ -55,6 +60,7 @@ mod tests {
             target_at(&snapshot, 0, 2).as_deref(),
             Some("https://example.org")
         );
+        assert_eq!(link_at(&snapshot, 1, 1).unwrap().0, "đ😀");
         assert!(target_at(&snapshot, 0, 5).is_none());
         for target in [
             "file:///tmp/a",
