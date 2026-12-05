@@ -86,12 +86,14 @@ struct Shell {
     native_action: usize,
     native_refused: bool,
     paste_pending: bool,
+    link_pending: bool,
     native_intent: crate::editor::intent::NativeIntent,
     anchors: crate::editor::anchors::Anchors,
     render_pending: bool,
     rejected_input: Option<String>,
     mode_button: gtk::Button,
     editor_actions: gtk::Box,
+    format_actions: gtk::Box,
     find_entry: gtk::SearchEntry,
     find_count: gtk::Label,
     rendering: Rc<Cell<bool>>,
@@ -149,7 +151,7 @@ impl Shell {
         if self.rejected_input.is_some()
             || self.render_pending
             || self.native_action != 0
-            || self.paste_pending
+            || self.paste_pending || self.link_pending
         {
             self.tell(&tr("Resolve pending editor input before leaving."));
             return;
@@ -186,7 +188,7 @@ impl Shell {
             || self.rejected_input.is_some()
             || self.render_pending
             || self.native_action != 0
-            || self.paste_pending
+            || self.paste_pending || self.link_pending
             || self.preedit.get()
             || self.transition.is_some()
             || self.transition_id.is_some()
@@ -482,23 +484,91 @@ impl Shell {
         }
     }
 
-    fn edit_command(&mut self, operation: EditOperation) {
-        if self.preedit.get() || !self.can_edit() {
-            return;
-        }
+    fn try_edit_command(&mut self, operation: EditOperation) -> bool {
+        if self.preedit.get() || self.native_action != 0 || !self.can_edit() { return false; }
         let (anchor, focus) = self.offsets();
         let buffer = self.text.buffer();
         let displayed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-        if let Some(draft) = &mut self.draft {
-            if draft
-                .edit_operation(&displayed, anchor, focus, operation, Instant::now())
-                .is_ok()
-            {
-                self.render();
-            } else {
-                self.tell(&tr("Edit rejected; original draft retained."));
-            }
+        if self.draft.as_mut().is_some_and(|draft| draft.edit_operation(&displayed, anchor, focus, operation, Instant::now()).is_ok()) {
+            self.render();
+            true
+        } else {
+            false
         }
+    }
+
+    fn edit_command(&mut self, operation: EditOperation) {
+        if !self.try_edit_command(operation) {
+            self.tell(&tr("Edit rejected; original draft retained."));
+        }
+    }
+
+    fn mark(&mut self, mark: Mark) {
+        let enabled = self.draft.as_ref().is_none_or(|draft| !draft.editor_snapshot().typing_marks.contains(&mark));
+        self.edit_command(EditOperation::SetInlineMark { mark, enabled });
+    }
+
+    fn link_dialog(&mut self) {
+        if self.link_pending || self.preedit.get() || self.native_action != 0 || !self.can_edit() { return; }
+        let Some(draft) = &self.draft else { return; };
+        if draft.mode() != EditorMode::Rich { self.tell(&tr("Use Rich mode to edit links.")); return; }
+        let (anchor, focus) = self.offsets();
+        let snapshot = draft.editor_snapshot();
+        let Some(ticket) = crate::editor::paste::Ticket::new(draft.session(), &snapshot, anchor, focus) else { return; };
+        let selected = draft.copy_selection(anchor, focus).ok().map_or_else(String::new, |payload| payload.plain);
+        let target = crate::editor::links::target_at(&snapshot, anchor, focus).unwrap_or_default();
+        let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let label = gtk::Entry::new();
+        label.set_placeholder_text(Some(&tr("Link label")));
+        label.set_text(&selected);
+        let address = gtk::Entry::new();
+        address.set_placeholder_text(Some("https://"));
+        address.set_text(&target);
+        fields.append(&gtk::Label::new(Some(&tr("Link label"))));
+        fields.append(&label);
+        fields.append(&gtk::Label::new(Some(&tr("Destination"))));
+        fields.append(&address);
+        let dialog = adw::AlertDialog::builder().heading(tr("Edit link")).body(tr("Only supported HTTP, HTTPS and mailto destinations are accepted.")).close_response("cancel").default_response("cancel").build();
+        dialog.set_extra_child(Some(&fields));
+        dialog.add_response("cancel", &tr("Cancel"));
+        dialog.add_response("apply", &tr("Apply"));
+        self.link_pending = true;
+        let weak = self.weak.clone();
+        dialog.choose(Some(&self.window), None::<&gtk::gio::Cancellable>, move |response| {
+            if let Some(shell) = weak.upgrade() {
+                let mut shell = shell.borrow_mut();
+                shell.link_pending = false;
+                if response.as_str() != "apply" { return; }
+                let (anchor, focus) = shell.offsets();
+                let valid = shell.draft.as_ref().is_some_and(|draft| ticket.matches(draft.session(), &draft.editor_snapshot(), anchor, focus));
+                let label = label.text().to_string();
+                let target = address.text().to_string();
+                if valid && shell.try_edit_command(EditOperation::SetLink { label: label.clone(), target: target.clone() }) { return; }
+                // Preserve user-entered fields for explicit copy if the
+                // target changed or the core rejected this semantic edit.
+                shell.rejected_input = Some(format!("{label}\n{target}"));
+                shell.tell(&tr("Link edit rejected; copy held input before continuing."));
+            }
+        });
+    }
+
+    fn open_link(&self) {
+        if self.render_pending || self.preedit.get() || self.native_action != 0 { return; }
+        let Some(draft) = &self.draft else { return; };
+        let (anchor, focus) = self.offsets();
+        let Some(target) = crate::editor::links::target_at(&draft.editor_snapshot(), anchor, focus) else {
+            self.tell(&tr("Place the caret inside a link.")); return;
+        };
+        if !crate::editor::links::external_allowed(&target) {
+            self.tell(&tr("Unsupported link destination; nothing was opened.")); return;
+        }
+        // Explicit toolbar activation only, no preview or network access.
+        let weak = self.weak.clone();
+        gtk::gio::AppInfo::launch_default_for_uri_async(&target, None::<&gtk::gio::AppLaunchContext>, None::<&gtk::gio::Cancellable>, move |result| {
+            if result.is_err() && let Some(shell) = weak.upgrade() {
+                shell.borrow().tell(&tr("Could not open external link."));
+            }
+        });
     }
 
     fn history(&mut self, redo: bool) {
@@ -1198,6 +1268,7 @@ impl Shell {
             .set_sensitive(editable && !self.preedit.get());
         self.editor_actions
             .set_sensitive(editable && !self.preedit.get());
+        self.format_actions.set_sensitive(editable && rich && !self.preedit.get());
         let save = match self.draft.as_ref().map(Draft::save_status) {
             None => tr("No note selected"),
             Some(SaveStatus::Clean) => tr("Saved"),
@@ -1468,9 +1539,27 @@ pub(crate) fn present(app: &adw::Application) {
     let undo = button("Undo");
     let redo = button("Redo");
     let bold = button("Bold");
+    let strike = button("Strike");
+    let code = button("Code");
+    let clear_bold = button("Remove bold");
+    let clear_italic = button("Remove italic");
+    let clear_strike = button("Remove strike");
+    let clear_code = button("Remove code");
     let italic = button("Italic");
     let heading = button("Heading");
     let checklist = button("Checklist");
+    let paragraph = button("Paragraph");
+    let h2 = button("H2");
+    let h3 = button("H3");
+    let quote = button("Quote");
+    let ordered = button("Numbered list");
+    let unordered = button("Bullet list");
+    let indent = button("Indent");
+    let outdent = button("Outdent");
+    let rule = button("Rule");
+    let link = button("Edit link");
+    let unlink = button("Remove link");
+    let open_link = button("Open link");
     let copy_markdown = button("Copy Markdown");
     let toggle_task = button("Toggle task");
     let paste_md = button("Paste Markdown");
@@ -1489,7 +1578,13 @@ pub(crate) fn present(app: &adw::Application) {
     ] {
         editor_actions.append(action);
     }
-    root.append(&editor_actions);
+    let format_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    for action in [&strike, &code, &clear_bold, &clear_italic, &clear_strike, &clear_code, &paragraph, &h2, &h3, &quote, &ordered, &unordered, &indent, &outdent, &rule, &link, &unlink, &open_link] { format_actions.append(action); }
+    // Avoid forcing a huge minimum window width as the PoC grows.
+    let editor_scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Automatic).vscrollbar_policy(gtk::PolicyType::Never).child(&editor_actions).build();
+    let format_scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Automatic).vscrollbar_policy(gtk::PolicyType::Never).child(&format_actions).build();
+    root.append(&editor_scroll);
+    root.append(&format_scroll);
     let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let find_entry = gtk::SearchEntry::new();
     find_entry.set_placeholder_text(Some(&tr("Find in note")));
@@ -1581,12 +1676,14 @@ pub(crate) fn present(app: &adw::Application) {
             native_action: 0,
             native_refused: false,
             paste_pending: false,
+            link_pending: false,
             native_intent: Default::default(),
             anchors: Default::default(),
             render_pending: false,
             rejected_input: None,
             mode_button: mode_button.clone(),
             editor_actions: editor_actions.clone(),
+            format_actions: format_actions.clone(),
             find_entry: find_entry.clone(),
             find_count: find_count.clone(),
             rendering: Rc::new(Cell::new(false)),
@@ -1784,41 +1881,66 @@ pub(crate) fn present(app: &adw::Application) {
             }
         });
     }
+    for (button, mark) in [(bold, Mark::Bold), (italic, Mark::Italic), (strike, Mark::Strike), (code, Mark::Code)] {
+        let weak = Rc::downgrade(&shell);
+        button.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow_mut().mark(mark); } });
+    }
+    for (button, mark) in [(clear_bold, Mark::Bold), (clear_italic, Mark::Italic), (clear_strike, Mark::Strike), (clear_code, Mark::Code)] {
+        let weak = Rc::downgrade(&shell);
+        button.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow_mut().edit_command(EditOperation::SetInlineMark { mark, enabled: false }); } });
+    }
     for (button, operation) in [
-        (
-            bold,
-            EditOperation::SetInlineMark {
-                mark: Mark::Bold,
-                enabled: true,
-            },
-        ),
-        (
-            italic,
-            EditOperation::SetInlineMark {
-                mark: Mark::Italic,
-                enabled: true,
-            },
-        ),
-        (
-            heading,
-            EditOperation::SetBlockStyle {
-                style: BlockStyle::H1,
-            },
-        ),
-        (
-            checklist,
-            EditOperation::SetBlockStyle {
-                style: BlockStyle::Checklist,
-            },
-        ),
+        (heading, EditOperation::SetBlockStyle { style: BlockStyle::H1 }),
+        (h2, EditOperation::SetBlockStyle { style: BlockStyle::H2 }),
+        (h3, EditOperation::SetBlockStyle { style: BlockStyle::H3 }),
+        (paragraph, EditOperation::SetBlockStyle { style: BlockStyle::Paragraph }),
+        (quote, EditOperation::SetBlockStyle { style: BlockStyle::Quote }),
+        (ordered, EditOperation::SetBlockStyle { style: BlockStyle::OrderedList }),
+        (unordered, EditOperation::SetBlockStyle { style: BlockStyle::UnorderedList }),
+        (checklist, EditOperation::SetBlockStyle { style: BlockStyle::Checklist }),
+        (indent, EditOperation::Indent),
+        (outdent, EditOperation::Outdent),
+        (rule, EditOperation::InsertRule),
+        (unlink, EditOperation::RemoveLink),
     ] {
         let weak = Rc::downgrade(&shell);
-        button.connect_clicked(move |_| {
-            if let Some(shell) = weak.upgrade() {
-                shell.borrow_mut().edit_command(operation.clone());
-            }
-        });
+        button.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow_mut().edit_command(operation.clone()); } });
     }
+    let weak = Rc::downgrade(&shell);
+    link.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow_mut().link_dialog(); } });
+    let weak = Rc::downgrade(&shell);
+    open_link.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow().open_link(); } });
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(&shell);
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        use gtk::gdk::{Key, ModifierType};
+        let Some(shell) = weak.upgrade() else { return gtk::glib::Propagation::Proceed; };
+        let mut shell = shell.borrow_mut();
+        if shell.preedit.get() || shell.native_action != 0 || !shell.can_edit() { return gtk::glib::Propagation::Proceed; }
+        let ctrl = modifiers.contains(ModifierType::CONTROL_MASK);
+        let shift = modifiers.contains(ModifierType::SHIFT_MASK);
+        if ctrl && !modifiers.intersects(ModifierType::ALT_MASK | ModifierType::SUPER_MASK) {
+            match key {
+                Key::z | Key::Z => shell.history(shift),
+                Key::y | Key::Y => shell.history(true),
+                Key::b | Key::B => shell.mark(Mark::Bold),
+                Key::i | Key::I => shell.mark(Mark::Italic),
+                Key::f | Key::F => { shell.find_entry.grab_focus(); }
+                _ => return gtk::glib::Propagation::Proceed,
+            }
+            return gtk::glib::Propagation::Stop;
+        }
+        if !ctrl && !modifiers.intersects(ModifierType::ALT_MASK | ModifierType::SUPER_MASK)
+            && shell.draft.as_ref().is_some_and(|draft| draft.mode() == EditorMode::Rich)
+            && matches!(key, Key::Tab | Key::ISO_Left_Tab)
+            && shell.try_edit_command(if shift || key == Key::ISO_Left_Tab { EditOperation::Outdent } else { EditOperation::Indent })
+        {
+            return gtk::glib::Propagation::Stop;
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    text.add_controller(keys);
     let weak = Rc::downgrade(&shell);
     toggle_task.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
