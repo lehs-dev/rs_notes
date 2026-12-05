@@ -148,7 +148,7 @@ impl Lifecycle {
         now: Timestamp,
     ) -> Result<MutationReceipt<LibraryScan>, CoreError> {
         let next = self.generation.checked_next()?;
-        let scan = self.storage.open(path, mode, now)?;
+        let mut scan = self.storage.open(path, mode, now)?;
         // From this point storage has switched. Never serve old-root
         // snapshots even if a scan or derived-index activation fails.
         self.view = None;
@@ -159,6 +159,7 @@ impl Lifecycle {
         {
             let snapshots = view.notes.values().cloned().collect::<Vec<_>>();
             self.index_ok = self.index.activate(binding(&view.scan), next, &snapshots).is_ok();
+            scan = view.scan.clone();
             self.view = Some(view);
         }
         Ok(MutationReceipt {
@@ -219,6 +220,19 @@ impl Lifecycle {
     fn prepare_mutation(&mut self) -> Result<CatalogGeneration, CoreError> {
         self.refresh()?;
         self.generation.checked_next().map_err(Into::into)
+    }
+
+    fn mutation_result<T>(&mut self, result: Result<T, CoreError>) -> Result<T, CoreError> {
+        if let Err(failure) = &result
+            && (failure.effect != Effect::NoChange
+                || matches!(failure.code, ErrorCode::RevisionConflict | ErrorCode::RecoveryRequired))
+        {
+            // A possibly committed mutation or stale expected token
+            // invalidates cached reads until authority is reconciled.
+            self.view = None;
+            self.index_ok = false;
+        }
+        result
     }
 
     fn finish<T>(&mut self, value: T, next: CatalogGeneration, changed: bool) -> MutationReceipt<T> {
@@ -305,7 +319,8 @@ impl Lifecycle {
     pub(crate) fn create_note(&mut self, folder: FolderId, body: &str, now: Timestamp) -> Result<MutationReceipt<VersionedNote>, CoreError> {
         derived(body)?;
         let next = self.prepare_mutation()?;
-        let note = self.storage.create_note(folder, NoteId::generate()?, body, now)?;
+        let outcome = self.storage.create_note(folder, NoteId::generate()?, body, now);
+        let note = self.mutation_result(outcome)?;
         Ok(self.finish(note, next, true))
     }
 
@@ -315,7 +330,8 @@ impl Lifecycle {
         let text = derived(&request.body)?;
         let folder_id = request.expected.location().folder_id().ok_or_else(|| error(ErrorCode::WrongLocation))?;
         let next = self.prepare_mutation()?;
-        let note = self.storage.write_body(request.id, &request.expected, &request.body, now)?;
+        let outcome = self.storage.write_body(request.id, &request.expected, &request.body, now);
+        let note = self.mutation_result(outcome)?;
         let changed = request.expected != note.version;
         let receipt = SaveBodyReceipt {
             id: request.id,
@@ -344,14 +360,16 @@ impl Lifecycle {
 
     pub(crate) fn pin(&mut self, id: NoteId, expected: &NoteVersion, pinned: bool) -> Result<MutationReceipt<VersionedNote>, CoreError> {
         let next = self.prepare_mutation()?;
-        let note = self.storage.set_pinned(id, expected, pinned)?;
+        let outcome = self.storage.set_pinned(id, expected, pinned);
+        let note = self.mutation_result(outcome)?;
         let changed = note.version != *expected;
         Ok(self.finish(note, next, changed))
     }
 
     pub(crate) fn move_note(&mut self, id: NoteId, expected: &NoteVersion, folder: FolderId) -> Result<MutationReceipt<VersionedNote>, CoreError> {
         let next = self.prepare_mutation()?;
-        let note = self.storage.move_note(id, expected, folder)?;
+        let outcome = self.storage.move_note(id, expected, folder);
+        let note = self.mutation_result(outcome)?;
         let changed = note.version != *expected;
         Ok(self.finish(note, next, changed))
     }
@@ -359,21 +377,24 @@ impl Lifecycle {
     pub(crate) fn create_folder(&mut self, parent: Option<FolderId>, name: &str, now: Timestamp) -> Result<MutationReceipt<FolderInfo>, CoreError> {
         let name = FolderName::new(name)?;
         let next = self.prepare_mutation()?;
-        let folder = self.storage.create_folder(parent, FolderId::generate()?, name, now)?;
+        let outcome = self.storage.create_folder(parent, FolderId::generate()?, name, now);
+        let folder = self.mutation_result(outcome)?;
         Ok(self.finish(folder, next, true))
     }
 
     pub(crate) fn rename_folder(&mut self, id: FolderId, expected: &FolderVersion, name: &str) -> Result<MutationReceipt<FolderInfo>, CoreError> {
         let name = FolderName::new(name)?;
         let next = self.prepare_mutation()?;
-        let folder = self.storage.rename_folder(id, expected, name)?;
+        let outcome = self.storage.rename_folder(id, expected, name);
+        let folder = self.mutation_result(outcome)?;
         let changed = folder.version != *expected;
         Ok(self.finish(folder, next, changed))
     }
 
     pub(crate) fn move_folder(&mut self, id: FolderId, expected: &FolderVersion, parent: Option<FolderId>) -> Result<MutationReceipt<FolderInfo>, CoreError> {
         let next = self.prepare_mutation()?;
-        let folder = self.storage.move_folder(id, expected, parent)?;
+        let outcome = self.storage.move_folder(id, expected, parent);
+        let folder = self.mutation_result(outcome)?;
         let changed = folder.version != *expected;
         Ok(self.finish(folder, next, changed))
     }
@@ -398,7 +419,11 @@ impl Lifecycle {
         if self.view.is_none() || !self.index_ok {
             return Err(error(ErrorCode::IndexUnavailable));
         }
-        self.index.query(self.generation, query)
+        let outcome = self.index.query(self.generation, query);
+        if matches!(&outcome, Err(failure) if failure.code == ErrorCode::IndexUnavailable) {
+            self.index_ok = false;
+        }
+        outcome
     }
 
     pub(crate) fn rebuild_index(&mut self) -> Result<IndexStatus, CoreError> {

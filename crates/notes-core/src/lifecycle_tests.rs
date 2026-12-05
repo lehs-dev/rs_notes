@@ -86,6 +86,7 @@ fn save(note: &VersionedNote, text: &str) -> SaveBodyRequest {
 #[derive(Default)]
 struct FailingIndex {
     active: bool,
+    activated: bool,
 }
 
 fn index_failure() -> CoreError {
@@ -104,6 +105,10 @@ impl SearchIndexPort for FailingIndex {
         _: CatalogGeneration,
         _: &[VersionedNote],
     ) -> Result<(), CoreError> {
+        if self.activated {
+            return Err(index_failure());
+        }
+        self.activated = true;
         self.active = true;
         Ok(())
     }
@@ -148,6 +153,8 @@ fn durable_save_receipt_survives_index_failure_and_noop_retains_revision() {
     let request = save(&created.value, "new\r\n");
     let saved = service.save_body(request.clone(), now()).unwrap();
     assert!(saved.value.changed);
+    assert!(saved.warnings.iter().any(|warning| warning.code == WarningCode::IndexDegraded));
+    assert_eq!(service.index_status(), IndexStatus::Unavailable);
     assert_eq!(saved.value.recovery_id, request.recovery_id);
     assert_eq!(saved.value.session_id, request.session_id);
     assert_eq!(saved.value.generation, request.generation);
