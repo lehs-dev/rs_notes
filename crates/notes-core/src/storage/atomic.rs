@@ -161,19 +161,27 @@ impl Staged {
         for chunk in bytes.chunks(buffer.len()) {
             let actual = &mut buffer[..chunk.len()];
             self.file.read_exact(actual).map_err(io_error)?;
-            if actual != chunk { return Err(failure(ErrorCode::RevisionConflict)); }
+            if actual != chunk {
+                return Err(failure(ErrorCode::RevisionConflict));
+            }
         }
         if self.file.read(&mut buffer[..1]).map_err(io_error)? != 0 {
             return Err(failure(ErrorCode::RevisionConflict));
         }
         let after = self.verify(dir)?;
-        if !same_stat(&before, &after) { return Err(failure(ErrorCode::RevisionConflict)); }
+        if !same_stat(&before, &after) {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
         Ok(after)
     }
 
     fn verify_synced(&self, dir: &Dir) -> Result<(), CoreError> {
         let current = self.verify(dir)?;
-        if self.synced.as_ref().is_none_or(|expected| !same_stat(expected, &current)) {
+        if self
+            .synced
+            .as_ref()
+            .is_none_or(|expected| !same_stat(expected, &current))
+        {
             return Err(failure(ErrorCode::RevisionConflict));
         }
         Ok(())
@@ -183,7 +191,11 @@ impl Staged {
         // Do not remove a substituted temp or an object under a detached
         // parent; leave ambiguous evidence for explicit reconciliation.
         let current = self.verify(dir)?;
-        if self.synced.as_ref().is_some_and(|expected| !same_stat(expected, &current)) {
+        if self
+            .synced
+            .as_ref()
+            .is_some_and(|expected| !same_stat(expected, &current))
+        {
             return Err(failure(ErrorCode::RevisionConflict));
         }
         fs::unlinkat(dir.fd(), self.name.as_os_str(), AtFlags::empty()).map_err(os_error)?;

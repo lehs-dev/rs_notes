@@ -299,7 +299,10 @@ impl Dir {
     }
 
     pub(super) fn mutable_name(&self, name: &Name) -> Result<(), CoreError> {
-        let control = self.chain.last().map_or_else(|| self.root.path.file_name() == Some(OsStr::new(".rs-notes")), |step| step.name.as_os_str() == OsStr::new(".rs-notes"));
+        let control = self.chain.last().map_or_else(
+            || self.root.path.file_name() == Some(OsStr::new(".rs-notes")),
+            |step| step.name.as_os_str() == OsStr::new(".rs-notes"),
+        );
         if (control && name.as_os_str() == OsStr::new("lock"))
             || name.as_os_str().as_bytes().starts_with(b".rs-notes-stage-")
         {
