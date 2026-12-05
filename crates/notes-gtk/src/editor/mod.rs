@@ -2,6 +2,7 @@
 //! Native projection boundary. The displayed buffer is not the save source.
 
 pub(crate) mod intent;
+pub(crate) mod anchors;
 
 use gtk::prelude::*;
 use notes_core::{
@@ -312,6 +313,20 @@ mod tests {
         assert_eq!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).as_str(), original);
         assert!(render(&buffer, &session.set_mode(EditorMode::Rich).ok().unwrap().snapshot));
         assert_eq!(session.snapshot().body, original);
+        let task_session = EditorSession::open("- [ ] first\n- [x] second\n".into(), EditorMode::Rich).ok().unwrap();
+        let snapshot = task_session.snapshot();
+        assert!(render(&buffer, &snapshot));
+        let mut anchors = anchors::Anchors::default();
+        let received = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = received.clone();
+        assert!(anchors.install(&view, &snapshot, None, move |_| count.set(count.get()+1)));
+        assert_eq!(buffer.char_count(), visible(&snapshot).chars().count() as i32 + 2);
+        assert_eq!(anchors.logical(&buffer, buffer.char_count()), Some(visible(&snapshot).chars().count() as i32));
+        assert!(anchors.deletion(&buffer, 0, buffer.char_count()).is_none());
+        anchors.clear(&buffer);
+        assert_eq!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).as_str(), visible(&snapshot));
+        assert_eq!(buffer.char_count(), visible(&snapshot).chars().count() as i32);
+        assert_eq!(received.get(), 0);
         eprintln!("CORE012 native buffer tags, Unicode selection, history, clipboard MIME and no-edit source roundtrip verified");
     }
 

@@ -85,6 +85,7 @@ struct Shell {
     input_blocked: bool,
     native_action: usize,
     native_intent: crate::editor::intent::NativeIntent,
+    anchors: crate::editor::anchors::Anchors,
     render_pending: bool,
     rejected_input: Option<String>,
     mode_button: gtk::Button,
@@ -359,24 +360,62 @@ impl Shell {
         self.native_intent = Default::default();
         self.rendering.set(true);
         let buffer = self.text.buffer();
+        let focus = self.anchors.clear(&buffer);
         self.input_blocked = if let Some(draft) = &self.draft {
-            !crate::editor::render(&buffer, &draft.editor_snapshot())
+            let snapshot = draft.editor_snapshot();
+            let session = draft.session();
+            let weak = self.weak.clone();
+            let rendered = crate::editor::render(&buffer, &snapshot);
+            !rendered || !self.anchors.install(&self.text, &snapshot, focus, move |action| {
+                if let Some(shell) = weak.upgrade() && let Ok(mut shell) = shell.try_borrow_mut() {
+                    shell.toggle_anchor(session, action);
+                }
+            })
         } else {
             buffer.set_text("");
             false
         };
         self.rendering.set(false);
-        if self.input_blocked {
-            self.tell(&tr("Source projection mismatch; canonical draft retained."));
-        }
+        if self.input_blocked { self.tell(&tr("Source projection mismatch; canonical draft retained.")); }
     }
 
     fn offsets(&self) -> (i32, i32) {
         let buffer = self.text.buffer();
         (
-            buffer.iter_at_mark(&buffer.selection_bound()).offset(),
-            buffer.cursor_position(),
+            self.anchors.logical(&buffer, buffer.iter_at_mark(&buffer.selection_bound()).offset()).unwrap_or(-1),
+            self.anchors.logical(&buffer, buffer.cursor_position()).unwrap_or(-1),
         )
+    }
+
+    fn toggle_anchor(&mut self, session: EditorSessionId, action: crate::editor::anchors::TaskAction) {
+        let valid = !self.preedit.get() && self.can_edit() && self.draft.as_ref().is_some_and(|draft| {
+            draft.session() == session && draft.editor_snapshot().projection.is_some_and(|p| p.generation == action.projection)
+        });
+        if valid {
+            let buffer = self.text.buffer();
+            let displayed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+            if let Some(draft) = &mut self.draft
+                && draft.edit_operation(&displayed, action.offset, action.offset, EditOperation::ToggleTask { node_id: action.id }, Instant::now()).is_err()
+            {
+                self.tell(&tr("Edit rejected; original draft retained."));
+            }
+        }
+        // Reconcile native checkbox state even on a stale/rejected event.
+        // Never destroy a checkbox during its own toggled signal.
+        self.render_pending = true;
+        self.schedule_render();
+    }
+
+    fn schedule_render(&self) {
+        let weak = self.weak.clone();
+        gtk::glib::idle_add_local_once(move || {
+            if let Some(shell) = weak.upgrade()
+                && let Ok(mut shell) = shell.try_borrow_mut()
+                && shell.render_pending && !shell.preedit.get() && shell.native_action == 0
+            {
+                shell.render();
+            }
+        });
     }
 
     fn mode(&mut self) {
@@ -485,15 +524,7 @@ impl Shell {
         self.render_pending = true;
         // Schedule outside the GTK signal stack; do not wait for the
         // bridge's 25 ms polling interval after each accepted commit.
-        let weak = self.weak.clone();
-        gtk::glib::idle_add_local_once(move || {
-            if let Some(shell) = weak.upgrade()
-                && let Ok(mut shell) = shell.try_borrow_mut()
-                && shell.render_pending && !shell.preedit.get() && shell.native_action == 0
-            {
-                shell.render();
-            }
-        });
+        self.schedule_render();
     }
 
     fn refresh(&mut self) {
@@ -1150,8 +1181,10 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
                 return false;
             };
             if shell.can_edit() {
-                shell.native_intent.insert(iter.offset(), text);
-                true
+                if let Some(offset) = shell.anchors.logical(buffer, iter.offset()) {
+                    shell.native_intent.insert(offset, text);
+                    true
+                } else { false }
             } else {
                 if shell.render_pending || shell.rejected_input.is_some() {
                     shell
@@ -1176,8 +1209,13 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
         let accepted = weak.upgrade().is_some_and(|shell| {
             let Ok(mut shell) = shell.try_borrow_mut() else { return false; };
             if !shell.can_edit() { return false; }
-            shell.native_intent.delete(start.offset(), end.offset());
-            true
+            if let Some((start, end)) = shell.anchors.deletion(buffer, start.offset(), end.offset()) {
+                shell.native_intent.delete(start, end);
+                true
+            } else {
+                shell.tell(&tr("Select task text without its checkbox, or edit in Source mode."));
+                false
+            }
         });
         if !accepted {
             buffer.stop_signal_emission_by_name("delete-range");
@@ -1328,6 +1366,7 @@ pub(crate) fn present(app: &adw::Application) {
             input_blocked: false,
             native_action: 0,
             native_intent: Default::default(),
+            anchors: Default::default(),
             render_pending: false,
             rejected_input: None,
             mode_button: mode_button.clone(),
