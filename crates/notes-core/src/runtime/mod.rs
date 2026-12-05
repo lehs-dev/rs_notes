@@ -22,6 +22,7 @@ pub struct CoreConnection {
 pub struct CoreReceiver {
     rx: mpsc::Receiver<CoreMessage>,
     shared: Arc<Shared>,
+    join: Option<thread::JoinHandle<()>>,
 }
 
 impl CoreReceiver {
@@ -34,7 +35,16 @@ impl CoreReceiver {
     }
 
     pub fn recv(&mut self) -> Result<CoreMessage, ReceiveError> {
-        self.rx.recv().map_err(|_| self.disconnected())
+        match self.rx.recv() {
+            Ok(message) => Ok(message),
+            Err(_) => {
+                // recv belongs to the bridge, never the GTK main loop.
+                if let Some(join) = self.join.take() {
+                    let _ = join.join();
+                }
+                Err(self.disconnected())
+            }
+        }
     }
 
     pub fn try_recv(&mut self) -> Result<Option<CoreMessage>, ReceiveError> {
@@ -46,6 +56,14 @@ impl CoreReceiver {
     }
 }
 
+impl Drop for CoreReceiver {
+    fn drop(&mut self) {
+        // No blocking join in Drop. Closing the last receiver prevents
+        // further admission; the worker drains already accepted work.
+        self.shared.abandon();
+    }
+}
+
 /// Start on a bridge/background thread, not the GTK main loop. Only a
 /// startup handshake blocks; ordinary submission never waits for capacity.
 pub fn start_core(config: CoreConfig) -> Result<CoreConnection, StartupError> {
@@ -54,18 +72,27 @@ pub fn start_core(config: CoreConfig) -> Result<CoreConnection, StartupError> {
 }
 
 fn start_with_paths(config: CoreConfig, paths: XdgPaths) -> Result<CoreConnection, StartupError> {
+    start_with_runner(config, paths, run)
+}
+
+fn start_with_runner(
+    config: CoreConfig,
+    paths: XdgPaths,
+    runner: impl FnOnce(Worker, &Shared, &mpsc::Sender<CoreMessage>, &mut u64) + Send + 'static,
+) -> Result<CoreConnection, StartupError> {
     let shared = Shared::new(config.queue_capacity.get());
     let handle = CoreHandle::new(shared.clone());
     let (tx, rx) = mpsc::channel();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let worker_shared = shared.clone();
-    thread::Builder::new()
+    let join = thread::Builder::new()
         .name("rs-notes-core".into())
         .spawn(move || {
+            let mut sequence = 0;
             let result = catch_unwind(AssertUnwindSafe(|| match Worker::compose(paths) {
                 Ok(worker) => {
                     if ready_tx.send(Ok(())).is_ok() {
-                        run(worker, &worker_shared, &tx);
+                        runner(worker, &worker_shared, &tx, &mut sequence);
                     }
                 }
                 Err(error) => {
@@ -75,6 +102,7 @@ fn start_with_paths(config: CoreConfig, paths: XdgPaths) -> Result<CoreConnectio
             }));
             if result.is_err() {
                 worker_shared.finish(RuntimeState::Failed);
+                event(&tx, &mut sequence, None, EventKind::WorkerFailed(ErrorCode::WorkerUnavailable));
                 // Disconnect is the authoritative fatal signal. Do not
                 // fabricate a terminal outcome for an in-flight mutation.
             }
@@ -87,7 +115,7 @@ fn start_with_paths(config: CoreConfig, paths: XdgPaths) -> Result<CoreConnectio
     })??;
     Ok(CoreConnection {
         handle,
-        messages: CoreReceiver { rx, shared },
+        messages: CoreReceiver { rx, shared, join: Some(join) },
     })
 }
 
@@ -113,6 +141,11 @@ fn operation_event(
     epoch: Option<LibraryEpoch>,
     report: &OperationReport,
 ) {
+    event(tx, sequence, epoch, EventKind::OperationProgress {
+        operation_id: report.operation_id,
+        completed: report.completed.len() as u64,
+        total: Some((report.completed.len() + report.pending.len()) as u64),
+    });
     if report.state == OperationState::RecoveryRequired {
         event(
             tx,
@@ -126,12 +159,15 @@ fn operation_event(
     }
 }
 
-fn run(mut worker: Worker, shared: &Shared, tx: &mpsc::Sender<CoreMessage>) {
-    let mut sequence = 0;
+fn run(mut worker: Worker, shared: &Shared, tx: &mpsc::Sender<CoreMessage>, sequence: &mut u64) {
     loop {
         let previous = worker.generation();
         let previous_status = worker.status();
-        match shared.next(worker.maintenance_delay()) {
+        let delay = worker.maintenance_delay();
+        if delay.is_zero() {
+            shared.schedule_maintenance();
+        }
+        match shared.next(delay) {
             Next::Closed => {
                 let result = worker.shutdown();
                 shared.finish(if result.is_ok() {
@@ -139,19 +175,22 @@ fn run(mut worker: Worker, shared: &Shared, tx: &mpsc::Sender<CoreMessage>) {
                 } else {
                     RuntimeState::Failed
                 });
+                if result.is_err() {
+                    event(tx, sequence, None, EventKind::WorkerFailed(ErrorCode::WorkerUnavailable));
+                }
                 return;
             }
             Next::Maintenance => {
                 if let Some(result) = worker.maintenance() {
                     match result {
                         Ok(receipt) => {
-                            operation_event(tx, &mut sequence, worker.epoch(), &receipt.value)
+                            operation_event(tx, sequence, worker.epoch(), &receipt.value)
                         }
                         Err(error) => {
                             if let Some(op) = error.context.operation_id {
                                 event(
                                     tx,
-                                    &mut sequence,
+                                    sequence,
                                     worker.epoch(),
                                     EventKind::RecoveryRequired {
                                         operation_id: op,
@@ -172,6 +211,9 @@ fn run(mut worker: Worker, shared: &Shared, tx: &mpsc::Sender<CoreMessage>) {
                     } else {
                         RuntimeState::Failed
                     });
+                    if outcome.is_err() {
+                        event(tx, sequence, None, EventKind::WorkerFailed(ErrorCode::WorkerUnavailable));
+                    }
                     let _ = tx.send(CoreMessage::Completed(Completion {
                         id,
                         request_scope: scope,
@@ -187,18 +229,18 @@ fn run(mut worker: Worker, shared: &Shared, tx: &mpsc::Sender<CoreMessage>) {
                 match &outcome {
                     Ok(Reply::LibraryOpened(info, _)) => event(
                         tx,
-                        &mut sequence,
+                        sequence,
                         worker.epoch(),
                         EventKind::LibraryChanged(info.clone()),
                     ),
                     Ok(Reply::Operation(receipt)) => {
-                        operation_event(tx, &mut sequence, worker.epoch(), &receipt.value)
+                        operation_event(tx, sequence, worker.epoch(), &receipt.value)
                     }
                     Err(error) if error.effect != Effect::NoChange => {
                         if let Some(op) = error.context.operation_id {
                             event(
                                 tx,
-                                &mut sequence,
+                                sequence,
                                 worker.epoch(),
                                 EventKind::RecoveryRequired {
                                     operation_id: op,
@@ -219,7 +261,7 @@ fn run(mut worker: Worker, shared: &Shared, tx: &mpsc::Sender<CoreMessage>) {
         if previous != worker.generation() {
             event(
                 tx,
-                &mut sequence,
+                sequence,
                 worker.epoch(),
                 EventKind::CatalogChanged {
                     generation: worker.generation(),
@@ -230,7 +272,7 @@ fn run(mut worker: Worker, shared: &Shared, tx: &mpsc::Sender<CoreMessage>) {
         if previous_status != worker.status() {
             event(
                 tx,
-                &mut sequence,
+                sequence,
                 worker.epoch(),
                 EventKind::IndexChanged(worker.status()),
             );

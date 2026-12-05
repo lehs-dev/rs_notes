@@ -25,6 +25,7 @@ struct State {
     accepting: bool,
     pending: VecDeque<Request>,
     ordinary: usize,
+    maintenance_after: Option<usize>,
     seen: HashSet<RequestId>,
     reads: HashMap<RequestId, bool>,
 }
@@ -58,6 +59,7 @@ impl Shared {
                 accepting: true,
                 pending: VecDeque::new(),
                 ordinary: 0,
+                maintenance_after: None,
                 seen: HashSet::new(),
                 reads: HashMap::new(),
             }),
@@ -117,16 +119,36 @@ impl Shared {
         Ok(())
     }
 
+    /// Reserve one maintenance marker behind everything already admitted.
+    /// Subsequent submissions cannot starve it. The same barrier closes
+    /// internal admission when Shutdown is accepted.
+    pub(super) fn schedule_maintenance(&self) -> bool {
+        let mut state = self.lock();
+        if !state.accepting || state.maintenance_after.is_some() {
+            return false;
+        }
+        state.maintenance_after = Some(state.pending.len());
+        self.wake.notify_one();
+        true
+    }
+
     pub(super) fn next(&self, delay: Duration) -> Next {
         let mut state = self.lock();
-        if state.pending.is_empty() && state.accepting {
+        if state.pending.is_empty() && state.accepting && state.maintenance_after.is_none() {
             state = self
                 .wake
-                .wait_timeout_while(state, delay, |s| s.pending.is_empty() && s.accepting)
+                .wait_timeout_while(state, delay, |s| s.pending.is_empty() && s.accepting && s.maintenance_after.is_none())
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+        if state.maintenance_after == Some(0) {
+            state.maintenance_after = None;
+            return Next::Maintenance;
+        }
         if let Some(request) = state.pending.pop_front() {
+            if let Some(before) = &mut state.maintenance_after {
+                *before -= 1;
+            }
             if !matches!(request.command, Command::Shutdown) {
                 state.ordinary -= 1;
             }
@@ -152,10 +174,11 @@ impl Shared {
         state.pending.clear();
         state.reads.clear();
         state.ordinary = 0;
+        state.maintenance_after = None;
         self.wake.notify_all();
     }
 
-    fn abandon(&self) {
+    pub(super) fn abandon(&self) {
         let mut state = self.lock();
         state.accepting = false;
         if state.phase == RuntimeState::Running {
@@ -302,4 +325,23 @@ mod tests {
         assert!(matches!(shared.next(Duration::ZERO), Next::Request(_)));
         assert!(matches!(shared.next(Duration::ZERO), Next::Closed));
     }
+    #[test]
+    fn maintenance_has_fifo_position_and_obeys_shutdown_barrier() {
+        let shared = Shared::new(2);
+        let handle = CoreHandle::new(shared.clone());
+        handle.try_submit(request(1, Command::GetSettings)).unwrap();
+        handle.try_submit(request(2, Command::GetCapabilities)).unwrap();
+        assert!(shared.schedule_maintenance());
+        assert!(!shared.schedule_maintenance());
+        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(1)));
+        handle.try_submit(request(3, Command::GetSettings)).unwrap();
+        handle.try_submit(request(4, Command::Shutdown)).unwrap();
+        assert!(!shared.schedule_maintenance());
+        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(2)));
+        assert!(matches!(shared.next(Duration::ZERO), Next::Maintenance));
+        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(3)));
+        assert!(matches!(shared.next(Duration::ZERO), Next::Request(work) if work.request.id == RequestId::new(4)));
+        assert!(matches!(shared.next(Duration::ZERO), Next::Closed));
+    }
+
 }

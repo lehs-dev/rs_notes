@@ -205,7 +205,7 @@ impl Worker {
             Command::InspectExportDestination { path } => {
                 let observation = self.lifecycle.inspect_export(&path)?;
                 self.tokens
-                    .destination(observation, now)
+                    .destination(observation, Instant::now())
                     .map(Reply::ExportDestination)
             }
             Command::PatchSettings(patch) => {
@@ -273,7 +273,7 @@ impl Worker {
             Command::PlanDestructive(intent) => {
                 let plan = self.lifecycle.plan_destructive(intent)?;
                 self.tokens
-                    .plan(self.epoch, plan, now, wall)
+                    .plan(self.epoch, plan, Instant::now(), Timestamp::now())
                     .map(Reply::DestructivePlan)
             }
             Command::ExecuteDestructive { token } => {
