@@ -5,16 +5,9 @@
 //! Ordinary rename is not external CAS; same-user hostile races and
 //! hardware failure are not prevented by these cooperative primitives.
 
-mod atomic;
-mod lock;
-mod paths;
-
-pub(crate) use atomic::{
-    FileSnapshot, FileStamp, WriteExpectation, WriteStage, atomic_write, inspect, move_directory,
-    move_file,
-};
-pub(crate) use lock::StableLock;
-pub(crate) use paths::{Dir, Identity, Name, XdgPaths};
+pub(crate) mod atomic;
+pub(crate) mod lock;
+pub(crate) mod paths;
 
 use crate::error::{CoreError, Effect, ErrorCode, RecoveryHint};
 use rustix::io::Errno;

@@ -78,7 +78,7 @@ impl XdgPaths {
         let home = home
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && absolute_components(path).is_ok());
-        let choose = |value: Option<OsString>, fallback: &str| {
+        let choose = |value: Option<OsString>, fallback: &str| -> Result<PathBuf, CoreError> {
             if let Some(path) = value
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute() && absolute_components(path).is_ok())
@@ -296,6 +296,16 @@ impl Dir {
             Ok(child)
         })();
         result.map_err(uncertain)
+    }
+
+    pub(super) fn mutable_name(&self, name: &Name) -> Result<(), CoreError> {
+        let control = self.chain.last().map_or_else(|| self.root.path.file_name() == Some(OsStr::new(".rs-notes")), |step| step.name.as_os_str() == OsStr::new(".rs-notes"));
+        if (control && name.as_os_str() == OsStr::new("lock"))
+            || name.as_os_str().as_bytes().starts_with(b".rs-notes-stage-")
+        {
+            return Err(failure(ErrorCode::InvalidPath));
+        }
+        Ok(())
     }
 
     pub(super) fn sync(&self) -> Result<(), CoreError> {

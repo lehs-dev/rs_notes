@@ -8,7 +8,7 @@ use crate::error::{CoreError, Effect, ErrorCode, RecoveryHint};
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, Stat};
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -112,6 +112,7 @@ struct Staged {
     name: Name,
     identity: Identity,
     file: File,
+    synced: Option<Stat>,
 }
 
 impl Staged {
@@ -121,7 +122,7 @@ impl Staged {
         let fd = dir
             .open_entry(
                 &name,
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+                OFlags::RDWR | OFlags::CREATE | OFlags::EXCL,
                 Mode::RUSR | Mode::WUSR,
             )
             .map_err(os_error)?;
@@ -136,10 +137,11 @@ impl Staged {
             name,
             identity: Identity::of(&stat),
             file: File::from(fd),
+            synced: None,
         })
     }
 
-    fn verify(&self, dir: &Dir) -> Result<(), CoreError> {
+    fn verify(&self, dir: &Dir) -> Result<Stat, CoreError> {
         dir.revalidate()?;
         let stat = fs::fstat(&self.file).map_err(os_error)?;
         regular(&stat)?;
@@ -149,13 +151,41 @@ impl Staged {
         if Identity::of(&stat) != self.identity || !same_stat(&stat, &current) {
             return Err(failure(ErrorCode::RevisionConflict));
         }
+        Ok(stat)
+    }
+
+    fn verify_contents(&mut self, dir: &Dir, bytes: &[u8]) -> Result<Stat, CoreError> {
+        let before = self.verify(dir)?;
+        self.file.rewind().map_err(io_error)?;
+        let mut buffer = [0_u8; 8192];
+        for chunk in bytes.chunks(buffer.len()) {
+            let actual = &mut buffer[..chunk.len()];
+            self.file.read_exact(actual).map_err(io_error)?;
+            if actual != chunk { return Err(failure(ErrorCode::RevisionConflict)); }
+        }
+        if self.file.read(&mut buffer[..1]).map_err(io_error)? != 0 {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
+        let after = self.verify(dir)?;
+        if !same_stat(&before, &after) { return Err(failure(ErrorCode::RevisionConflict)); }
+        Ok(after)
+    }
+
+    fn verify_synced(&self, dir: &Dir) -> Result<(), CoreError> {
+        let current = self.verify(dir)?;
+        if self.synced.as_ref().is_none_or(|expected| !same_stat(expected, &current)) {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
         Ok(())
     }
 
     fn discard(&self, dir: &Dir) -> Result<(), CoreError> {
         // Do not remove a substituted temp or an object under a detached
         // parent; leave ambiguous evidence for explicit reconciliation.
-        self.verify(dir)?;
+        let current = self.verify(dir)?;
+        if self.synced.as_ref().is_some_and(|expected| !same_stat(expected, &current)) {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
         fs::unlinkat(dir.fd(), self.name.as_os_str(), AtFlags::empty()).map_err(os_error)?;
         dir.sync()?;
         Ok(())
@@ -180,6 +210,7 @@ pub(crate) fn atomic_write(
     expected: WriteExpectation,
     mut fault: impl FnMut(WriteStage) -> io::Result<()>,
 ) -> Result<FileStamp, CoreError> {
+    dir.mutable_name(name)?;
     check_expected(dir, name, &expected)?;
     fault(WriteStage::BeforeStage).map_err(io_error)?;
     let mut staged = Staged::create(dir)?;
@@ -194,15 +225,19 @@ pub(crate) fn atomic_write(
         };
         fs::fchmod(&staged.file, mode).map_err(os_error)?;
         fault(WriteStage::BeforeFileSync).map_err(io_error)?;
+        let verified = staged.verify_contents(dir, bytes)?;
+        // Bind the complete checked stage to the synced inode/metadata.
+        staged.synced = Some(verified);
         fs::fsync(&staged.file).map_err(os_error)?;
+        staged.verify_synced(dir)?;
         fault(WriteStage::AfterFileSync).map_err(io_error)?;
         fault(WriteStage::BeforeRecheck).map_err(io_error)?;
         check_expected(dir, name, &expected)?;
-        staged.verify(dir)?;
+        staged.verify_synced(dir)?;
         fault(WriteStage::BeforeRename).map_err(io_error)?;
         // Revalidate the source stage and parent immediately before rename.
         // NoReplace remains atomic even if destination appeared meanwhile.
-        staged.verify(dir)?;
+        staged.verify_synced(dir)?;
         Ok(())
     })();
     if let Err(error) = prepublication {
@@ -278,6 +313,8 @@ pub(crate) fn move_file(
     new_name: &Name,
 ) -> Result<FileStamp, CoreError> {
     same_root(source, destination)?;
+    source.mutable_name(name)?;
+    destination.mutable_name(new_name)?;
     check_expected(source, name, &WriteExpectation::Replace(expected.clone()))?;
     check_expected(destination, new_name, &WriteExpectation::NoReplace)?;
     source.revalidate()?;
@@ -315,6 +352,11 @@ pub(crate) fn move_directory(
     new_name: &Name,
 ) -> Result<Dir, CoreError> {
     same_root(source, destination)?;
+    source.mutable_name(name)?;
+    destination.mutable_name(new_name)?;
+    if name.as_os_str() == ".rs-notes" || new_name.as_os_str() == ".rs-notes" {
+        return Err(failure(ErrorCode::InvalidPath));
+    }
     expected.revalidate()?;
     let child = source.child(name)?;
     if child.identity() != expected.identity() {

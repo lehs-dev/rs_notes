@@ -2,7 +2,9 @@
 //! Synthetic disposable roots only. Normal CI exercises the primitives;
 //! the G3A reference-host run supplies a verified ext4 root and distinct
 //! device explicitly, and captures process-lock evidence.
-use super::*;
+use super::atomic::*;
+use super::lock::StableLock;
+use super::paths::{Dir, Name, XdgPaths};
 use crate::domain::{LibraryId, OperationId, Revision};
 use crate::error::{CoreError, Effect, ErrorCode};
 use rustix::fs::{self as rfs, Mode};
@@ -544,4 +546,46 @@ fn process_lock_probe() {
         }
         _ => panic!("invalid child expectation"),
     }
+}
+
+#[test]
+fn modified_synced_stage_is_not_published_or_discarded() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let target = name("note.md");
+    let old = write(&root, &target, b"old");
+    let result = atomic_write(&root, &target, b"ours", WriteExpectation::Replace(old), |stage| {
+        if stage == WriteStage::BeforeRename {
+            let path = fs::read_dir(&fixture.0)?.find_map(|entry| {
+                let entry = entry.ok()?;
+                entry.file_name().to_string_lossy().starts_with(".rs-notes-stage-").then(|| entry.path())
+            }).ok_or_else(injected)?;
+            fs::write(path, b"externally modified stage")?;
+        }
+        Ok(())
+    });
+    let error = err(result, ErrorCode::RevisionConflict);
+    assert_eq!(error.effect, Effect::NoChange);
+    assert_eq!(error.recovery, crate::error::RecoveryHint::ReopenLibrary);
+    assert_eq!(inspect(&root, &target).unwrap().unwrap().bytes, b"old");
+    let stage = fs::read_dir(&fixture.0).unwrap().find_map(|entry| {
+        let entry = entry.unwrap();
+        entry.file_name().to_string_lossy().starts_with(".rs-notes-stage-").then(|| entry.path())
+    }).unwrap();
+    assert_eq!(fs::read(stage).unwrap(), b"externally modified stage");
+}
+
+#[test]
+fn generic_publication_cannot_replace_or_move_stable_lock() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let control = root.create_child(&name(".rs-notes")).unwrap();
+    let lock = StableLock::acquire(&control).unwrap();
+    let target = name("lock");
+    let old = inspect(&control, &target).unwrap().unwrap();
+    err(atomic_write(&control, &target, b"replacement", WriteExpectation::Replace(old.stamp.clone()), |_| Ok(())), ErrorCode::InvalidPath);
+    err(move_file(&control, &target, &old.stamp, &root, &name("moved")), ErrorCode::InvalidPath);
+    err(move_directory(&root, &name(".rs-notes"), &control, &root, &name("moved")), ErrorCode::InvalidPath);
+    lock.check().unwrap();
+    assert_eq!(inspect(&control, &target).unwrap().unwrap().stamp.identity, old.stamp.identity);
 }
