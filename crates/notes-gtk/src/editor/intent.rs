@@ -18,6 +18,8 @@ struct Edit {
 }
 
 impl NativeIntent {
+    pub(crate) fn reject(&mut self) { self.invalid = true; }
+
     pub(crate) fn insert(&mut self, at: i32, text: &str) {
         if self.invalid { return; }
         if let Some(edit) = &mut self.edit {

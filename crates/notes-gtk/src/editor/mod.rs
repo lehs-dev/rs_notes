@@ -3,6 +3,7 @@
 
 pub(crate) mod intent;
 pub(crate) mod anchors;
+pub(crate) mod paste;
 
 use gtk::prelude::*;
 use notes_core::{

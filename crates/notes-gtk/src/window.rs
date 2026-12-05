@@ -84,6 +84,8 @@ struct Shell {
     exit_without_core: bool,
     input_blocked: bool,
     native_action: usize,
+    native_refused: bool,
+    paste_pending: bool,
     native_intent: crate::editor::intent::NativeIntent,
     anchors: crate::editor::anchors::Anchors,
     render_pending: bool,
@@ -142,7 +144,7 @@ impl Shell {
     }
 
     fn request_quit(&mut self) {
-        if self.rejected_input.is_some() || self.render_pending || self.native_action != 0 {
+        if self.rejected_input.is_some() || self.render_pending || self.native_action != 0 || self.paste_pending {
             self.tell(&tr("Resolve pending editor input before leaving."));
             return;
         }
@@ -178,6 +180,7 @@ impl Shell {
             || self.rejected_input.is_some()
             || self.render_pending
             || self.native_action != 0
+            || self.paste_pending
             || self.preedit.get()
             || self.transition.is_some()
             || self.transition_id.is_some()
@@ -358,6 +361,7 @@ impl Shell {
     fn render(&mut self) {
         self.render_pending = false;
         self.native_intent = Default::default();
+        self.native_refused = false;
         self.rendering.set(true);
         let buffer = self.text.buffer();
         let focus = self.anchors.clear(&buffer);
@@ -478,14 +482,52 @@ impl Shell {
     }
 
     fn copy_selection(&self, markdown: bool) {
-        if let Some(draft) = &self.draft {
-            let (anchor, focus) = self.offsets();
-            if let Ok(payload) = draft.copy_selection(anchor, focus) {
-                if crate::editor::copy_payload(&self.text.clipboard(), payload, markdown).is_err() {
-                    self.tell(&tr("Clipboard unavailable; draft retained."));
+        if self.render_pending || self.native_action != 0 || self.preedit.get() { return; }
+        let (anchor, focus) = self.offsets();
+        if let Some(draft) = &self.draft
+            && let Ok(payload) = draft.copy_selection(anchor, focus)
+            && crate::editor::copy_payload(&self.text.clipboard(), payload, markdown).is_err()
+        {
+            self.tell(&tr("Clipboard unavailable; draft retained."));
+        }
+    }
+
+    fn paste(&mut self, mode: crate::editor::paste::PasteMode) {
+        if self.paste_pending || self.preedit.get() || self.native_action != 0 || !self.can_edit() { return; }
+        let Some(draft) = &self.draft else { return; };
+        let (anchor, focus) = self.offsets();
+        let Some(ticket) = crate::editor::paste::Ticket::new(draft.session(), &draft.editor_snapshot(), anchor, focus) else { return; };
+        let clipboard = self.text.clipboard();
+        let weak = self.weak.clone();
+        self.paste_pending = true;
+        gtk::glib::MainContext::default().spawn_local(async move {
+            let result = crate::editor::paste::read(clipboard, mode).await;
+            if let Some(shell) = weak.upgrade() {
+                let mut shell = shell.borrow_mut();
+                shell.paste_pending = false;
+                let (anchor, focus) = shell.offsets();
+                let valid = !shell.preedit.get() && shell.native_action == 0 && shell.can_edit()
+                    && shell.draft.as_ref().is_some_and(|draft| ticket.matches(draft.session(), &draft.editor_snapshot(), anchor, focus));
+                match result {
+                    Ok((text, markdown)) if valid => {
+                        let buffer = shell.text.buffer();
+                        let displayed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+                        let operation = if markdown { EditOperation::PasteMarkdown { text: text.clone() } } else { EditOperation::InsertText { text: text.clone() } };
+                        if shell.draft.as_mut().is_some_and(|draft| draft.edit_operation(&displayed, anchor, focus, operation, Instant::now()).is_ok()) {
+                            shell.render();
+                        } else {
+                            shell.rejected_input = Some(text);
+                            shell.tell(&tr("Paste rejected; copy held input or use Source mode."));
+                        }
+                    }
+                    Ok((text, _)) => {
+                        shell.rejected_input = Some(text);
+                        shell.tell(&tr("Paste target changed; input retained for explicit copy."));
+                    }
+                    Err(_) => shell.tell(&tr("Clipboard read failed or exceeded 8 MiB. Nothing was pasted.")),
                 }
             }
-        }
+        });
     }
 
     /// GTK user actions are grouped into one candidate edit (including
@@ -493,6 +535,7 @@ impl Shell {
     fn reconcile_native(&mut self) {
         if self.rendering.get() || self.native_action != 0 { return; }
         let intent = std::mem::take(&mut self.native_intent);
+        self.native_refused = false;
         let buffer = self.text.buffer();
         let candidate = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
         let Some(draft) = &mut self.draft else { return; };
@@ -1146,6 +1189,7 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             && let Some(shell) = weak.upgrade()
             && let Ok(mut shell) = shell.try_borrow_mut()
         {
+            if shell.native_action == 0 { shell.native_refused = false; shell.native_intent = Default::default(); }
             shell.native_action = shell.native_action.saturating_add(1);
         }
     });
@@ -1180,13 +1224,13 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             let Ok(mut shell) = shell.try_borrow_mut() else {
                 return false;
             };
-            if shell.can_edit() {
+            if shell.can_edit() && !shell.native_refused {
                 if let Some(offset) = shell.anchors.logical(buffer, iter.offset()) {
                     shell.native_intent.insert(offset, text);
                     true
                 } else { false }
             } else {
-                if shell.render_pending || shell.rejected_input.is_some() {
+                if shell.render_pending || shell.rejected_input.is_some() || shell.native_refused {
                     shell
                         .rejected_input
                         .get_or_insert_with(String::new)
@@ -1208,11 +1252,13 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
         }
         let accepted = weak.upgrade().is_some_and(|shell| {
             let Ok(mut shell) = shell.try_borrow_mut() else { return false; };
-            if !shell.can_edit() { return false; }
+            if !shell.can_edit() || shell.native_refused { return false; }
             if let Some((start, end)) = shell.anchors.deletion(buffer, start.offset(), end.offset()) {
                 shell.native_intent.delete(start, end);
                 true
             } else {
+                shell.native_refused = true;
+                shell.native_intent.reject();
                 shell.tell(&tr("Select task text without its checkbox, or edit in Source mode."));
                 false
             }
@@ -1275,6 +1321,8 @@ pub(crate) fn present(app: &adw::Application) {
     let checklist = button("Checklist");
     let copy_markdown = button("Copy Markdown");
     let toggle_task = button("Toggle task");
+    let paste_md = button("Paste Markdown");
+    let paste_plain = button("Paste plain text");
     for action in [
         &undo,
         &redo,
@@ -1284,6 +1332,8 @@ pub(crate) fn present(app: &adw::Application) {
         &checklist,
         &toggle_task,
         &copy_markdown,
+        &paste_md,
+        &paste_plain,
     ] {
         editor_actions.append(action);
     }
@@ -1365,6 +1415,8 @@ pub(crate) fn present(app: &adw::Application) {
             exit_without_core: false,
             input_blocked: false,
             native_action: 0,
+            native_refused: false,
+            paste_pending: false,
             native_intent: Default::default(),
             anchors: Default::default(),
             render_pending: false,
@@ -1612,6 +1664,17 @@ pub(crate) fn present(app: &adw::Application) {
         }
         view.stop_signal_emission_by_name("copy-clipboard");
     });
+    let weak = Rc::downgrade(&shell);
+    text.connect_paste_clipboard(move |view| {
+        if let Some(shell) = weak.upgrade() && let Ok(mut shell) = shell.try_borrow_mut() {
+            shell.paste(crate::editor::paste::PasteMode::Standard);
+        }
+        view.stop_signal_emission_by_name("paste-clipboard");
+    });
+    for (button, mode) in [(paste_md, crate::editor::paste::PasteMode::Markdown), (paste_plain, crate::editor::paste::PasteMode::Plain)] {
+        let weak = Rc::downgrade(&shell);
+        button.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow_mut().paste(mode); } });
+    }
     let weak = Rc::downgrade(&shell);
     copy_markdown.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
