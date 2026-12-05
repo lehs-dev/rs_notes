@@ -9,7 +9,10 @@ use crate::{
     state::draft::{Draft, RecoveryStatus, SaveStatus},
 };
 use adw::prelude::*;
-use notes_core::{api::*, editor::{EditOperation, Mark, BlockStyle}};
+use notes_core::{
+    api::*,
+    editor::{BlockStyle, EditOperation, Mark},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -358,19 +361,30 @@ impl Shell {
             false
         };
         self.rendering.set(false);
-        if self.input_blocked { self.tell(&tr("Source projection mismatch; canonical draft retained.")); }
+        if self.input_blocked {
+            self.tell(&tr("Source projection mismatch; canonical draft retained."));
+        }
     }
 
     fn offsets(&self) -> (i32, i32) {
         let buffer = self.text.buffer();
-        (buffer.iter_at_mark(&buffer.selection_bound()).offset(), buffer.cursor_position())
+        (
+            buffer.iter_at_mark(&buffer.selection_bound()).offset(),
+            buffer.cursor_position(),
+        )
     }
 
     fn mode(&mut self) {
-        if self.preedit.get() || !self.can_edit() { return; }
+        if self.preedit.get() || !self.can_edit() {
+            return;
+        }
         let (anchor, focus) = self.offsets();
         if let Some(draft) = &mut self.draft {
-            let mode = if draft.editor_snapshot().mode == EditorMode::Source { EditorMode::Rich } else { EditorMode::Source };
+            let mode = if draft.editor_snapshot().mode == EditorMode::Source {
+                EditorMode::Rich
+            } else {
+                EditorMode::Source
+            };
             if draft.set_mode(mode, anchor, focus).is_err() {
                 self.tell(&tr("Mode change rejected; original draft retained."));
             } else {
@@ -380,21 +394,34 @@ impl Shell {
     }
 
     fn edit_command(&mut self, operation: EditOperation) {
-        if self.preedit.get() || !self.can_edit() { return; }
+        if self.preedit.get() || !self.can_edit() {
+            return;
+        }
         let (anchor, focus) = self.offsets();
         let buffer = self.text.buffer();
         let displayed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
         if let Some(draft) = &mut self.draft {
-            if draft.edit_operation(&displayed, anchor, focus, operation, Instant::now()).is_ok() { self.render(); }
-            else { self.tell(&tr("Edit rejected; original draft retained.")); }
+            if draft
+                .edit_operation(&displayed, anchor, focus, operation, Instant::now())
+                .is_ok()
+            {
+                self.render();
+            } else {
+                self.tell(&tr("Edit rejected; original draft retained."));
+            }
         }
     }
 
     fn history(&mut self, redo: bool) {
-        if self.preedit.get() || !self.can_edit() { return; }
+        if self.preedit.get() || !self.can_edit() {
+            return;
+        }
         if let Some(draft) = &mut self.draft {
-            if draft.history(redo, Instant::now()).is_ok() { self.render(); }
-            else { self.tell(&tr("Edit rejected; original draft retained.")); }
+            if draft.history(redo, Instant::now()).is_ok() {
+                self.render();
+            } else {
+                self.tell(&tr("Edit rejected; original draft retained."));
+            }
         }
     }
 
@@ -402,7 +429,11 @@ impl Shell {
         if let Some(draft) = &self.draft {
             let (anchor, focus) = self.offsets();
             if let Ok(payload) = draft.copy_selection(anchor, focus) {
-                let text = if markdown { payload.markdown.unwrap_or(payload.plain) } else { payload.plain };
+                let text = if markdown {
+                    payload.markdown.unwrap_or(payload.plain)
+                } else {
+                    payload.plain
+                };
                 self.text.clipboard().set_text(&text);
             }
         }
@@ -411,30 +442,47 @@ impl Shell {
     /// GTK user actions are grouped into one candidate edit (including
     /// selection replacement). Only the pure editor can commit it.
     fn reconcile_native(&mut self) {
-        if self.rendering.get() || self.native_action != 0 { return; }
+        if self.rendering.get() || self.native_action != 0 {
+            return;
+        }
         let buffer = self.text.buffer();
         let candidate = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-        let Some(draft) = &mut self.draft else { return; };
+        let Some(draft) = &mut self.draft else {
+            return;
+        };
         let snapshot = draft.editor_snapshot();
         let visible = crate::editor::visible(&snapshot);
-        if candidate.as_str() == visible { return; }
+        if candidate.as_str() == visible {
+            return;
+        }
         let (range, inserted) = crate::editor::difference(visible, &candidate);
         let operation = if snapshot.mode == EditorMode::Source {
-            EditOperation::ReplaceSource { range, text: inserted.to_owned() }
+            EditOperation::ReplaceSource {
+                range,
+                text: inserted.to_owned(),
+            }
         } else if inserted.is_empty() {
             EditOperation::DeleteSelection
         } else if inserted == "\n" {
             EditOperation::SplitBlock
         } else {
-            EditOperation::InsertText { text: inserted.to_owned() }
+            EditOperation::InsertText {
+                text: inserted.to_owned(),
+            }
         };
-        let accepted = crate::editor::byte_char(visible, range.start).zip(crate::editor::byte_char(visible, range.end)).is_some_and(|(start, end)| {
-            draft.edit_operation(visible, start, end, operation, Instant::now()).is_ok()
-        });
+        let accepted = crate::editor::byte_char(visible, range.start)
+            .zip(crate::editor::byte_char(visible, range.end))
+            .is_some_and(|(start, end)| {
+                draft
+                    .edit_operation(visible, start, end, operation, Instant::now())
+                    .is_ok()
+            });
         if !accepted {
             // Keep rejected input separately; never persist a rejected patch.
             self.rejected_input = Some(candidate.to_string());
-            self.tell(&tr("Edit rejected; canonical draft retained. Copy rejected input before continuing."));
+            self.tell(&tr(
+                "Edit rejected; canonical draft retained. Copy rejected input before continuing.",
+            ));
         }
         self.render_pending = true;
     }
@@ -917,10 +965,16 @@ impl Shell {
                 && self.can(Capability::InspectExportDestination),
         );
         self.update_recovery_controls();
-        let rich = self.draft.as_ref().is_some_and(|draft| draft.editor_snapshot().mode == EditorMode::Rich);
-        self.mode_button.set_label(&tr(if rich { "Source mode" } else { "Rich mode" }));
-        self.mode_button.set_sensitive(editable && !self.preedit.get());
-        self.editor_actions.set_sensitive(editable && !self.preedit.get());
+        let rich = self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.editor_snapshot().mode == EditorMode::Rich);
+        self.mode_button
+            .set_label(&tr(if rich { "Source mode" } else { "Rich mode" }));
+        self.mode_button
+            .set_sensitive(editable && !self.preedit.get());
+        self.editor_actions
+            .set_sensitive(editable && !self.preedit.get());
         let save = match self.draft.as_ref().map(Draft::save_status) {
             None => tr("No note selected"),
             Some(SaveStatus::Clean) => tr("Saved"),
@@ -956,7 +1010,9 @@ impl Shell {
         if self.exit_without_core {
             return false;
         }
-        if self.render_pending && !self.preedit.get() { self.render(); }
+        if self.render_pending && !self.preedit.get() {
+            self.render();
+        }
         for notice in self.bridge.poll() {
             if !self.on_notice(notice) {
                 return false;
@@ -1046,14 +1102,20 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
     let weak = Rc::downgrade(shell);
     let rendering = shell.borrow().rendering.clone();
     buffer.connect_begin_user_action(move |_| {
-        if !rendering.get() && let Some(shell) = weak.upgrade() && let Ok(mut shell) = shell.try_borrow_mut() {
+        if !rendering.get()
+            && let Some(shell) = weak.upgrade()
+            && let Ok(mut shell) = shell.try_borrow_mut()
+        {
             shell.native_action = shell.native_action.saturating_add(1);
         }
     });
     let weak = Rc::downgrade(shell);
     let rendering = shell.borrow().rendering.clone();
     buffer.connect_end_user_action(move |_| {
-        if !rendering.get() && let Some(shell) = weak.upgrade() && let Ok(mut shell) = shell.try_borrow_mut() {
+        if !rendering.get()
+            && let Some(shell) = weak.upgrade()
+            && let Ok(mut shell) = shell.try_borrow_mut()
+        {
             shell.native_action = shell.native_action.saturating_sub(1);
             shell.reconcile_native();
         }
@@ -1061,35 +1123,58 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
     let weak = Rc::downgrade(shell);
     let rendering = shell.borrow().rendering.clone();
     buffer.connect_changed(move |_| {
-        if !rendering.get() && let Some(shell) = weak.upgrade() && let Ok(mut shell) = shell.try_borrow_mut() {
+        if !rendering.get()
+            && let Some(shell) = weak.upgrade()
+            && let Ok(mut shell) = shell.try_borrow_mut()
+        {
             shell.reconcile_native();
         }
     });
     let weak = Rc::downgrade(shell);
     let rendering = shell.borrow().rendering.clone();
     buffer.connect_insert_text(move |buffer, _, text| {
-        if rendering.get() { return; }
+        if rendering.get() {
+            return;
+        }
         let accepted = weak.upgrade().is_some_and(|shell| {
-            let Ok(mut shell) = shell.try_borrow_mut() else { return false; };
-            if shell.can_edit() { true } else {
+            let Ok(mut shell) = shell.try_borrow_mut() else {
+                return false;
+            };
+            if shell.can_edit() {
+                true
+            } else {
                 if shell.render_pending || shell.rejected_input.is_some() {
-                    shell.rejected_input.get_or_insert_with(String::new).push_str(text);
+                    shell
+                        .rejected_input
+                        .get_or_insert_with(String::new)
+                        .push_str(text);
                     shell.tell(&tr("Input held; copy rejected input before continuing."));
                 }
                 false
             }
         });
-        if !accepted { buffer.stop_signal_emission_by_name("insert-text"); }
+        if !accepted {
+            buffer.stop_signal_emission_by_name("insert-text");
+        }
     });
     let weak = Rc::downgrade(shell);
     let rendering = shell.borrow().rendering.clone();
     buffer.connect_delete_range(move |buffer, _, _| {
-        if rendering.get() { return; }
-        let accepted = weak.upgrade().is_some_and(|shell| shell.try_borrow().is_ok_and(|shell| shell.can_edit()));
-        if !accepted { buffer.stop_signal_emission_by_name("delete-range"); }
+        if rendering.get() {
+            return;
+        }
+        let accepted = weak
+            .upgrade()
+            .is_some_and(|shell| shell.try_borrow().is_ok_and(|shell| shell.can_edit()));
+        if !accepted {
+            buffer.stop_signal_emission_by_name("delete-range");
+        }
     });
     let preedit = shell.borrow().preedit.clone();
-    shell.borrow().text.connect_preedit_changed(move |_, value| preedit.set(!value.is_empty()));
+    shell
+        .borrow()
+        .text
+        .connect_preedit_changed(move |_, value| preedit.set(!value.is_empty()));
 }
 
 pub(crate) fn present(app: &adw::Application) {
@@ -1138,7 +1223,17 @@ pub(crate) fn present(app: &adw::Application) {
     let heading = button("Heading");
     let checklist = button("Checklist");
     let copy_markdown = button("Copy Markdown");
-    for action in [&undo, &redo, &bold, &italic, &heading, &checklist, &copy_markdown] { editor_actions.append(action); }
+    for action in [
+        &undo,
+        &redo,
+        &bold,
+        &italic,
+        &heading,
+        &checklist,
+        &copy_markdown,
+    ] {
+        editor_actions.append(action);
+    }
     root.append(&editor_actions);
     let copy_rejected = button("Copy and clear rejected input");
     root.append(&copy_rejected);
@@ -1403,27 +1498,67 @@ pub(crate) fn present(app: &adw::Application) {
         gtk::glib::Propagation::Stop
     });
     let weak = Rc::downgrade(&shell);
-    mode_button.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow_mut().mode(); } });
+    mode_button.connect_clicked(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            shell.borrow_mut().mode();
+        }
+    });
     for (button, redo) in [(undo, false), (redo, true)] {
         let weak = Rc::downgrade(&shell);
-        button.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow_mut().history(redo); } });
+        button.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.borrow_mut().history(redo);
+            }
+        });
     }
     for (button, operation) in [
-        (bold, EditOperation::SetInlineMark { mark: Mark::Bold, enabled: true }),
-        (italic, EditOperation::SetInlineMark { mark: Mark::Italic, enabled: true }),
-        (heading, EditOperation::SetBlockStyle { style: BlockStyle::H1 }),
-        (checklist, EditOperation::SetBlockStyle { style: BlockStyle::Checklist }),
+        (
+            bold,
+            EditOperation::SetInlineMark {
+                mark: Mark::Bold,
+                enabled: true,
+            },
+        ),
+        (
+            italic,
+            EditOperation::SetInlineMark {
+                mark: Mark::Italic,
+                enabled: true,
+            },
+        ),
+        (
+            heading,
+            EditOperation::SetBlockStyle {
+                style: BlockStyle::H1,
+            },
+        ),
+        (
+            checklist,
+            EditOperation::SetBlockStyle {
+                style: BlockStyle::Checklist,
+            },
+        ),
     ] {
         let weak = Rc::downgrade(&shell);
-        button.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow_mut().edit_command(operation.clone()); } });
+        button.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.borrow_mut().edit_command(operation.clone());
+            }
+        });
     }
     let weak = Rc::downgrade(&shell);
-    copy_markdown.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow().copy_selection(true); } });
+    copy_markdown.connect_clicked(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            shell.borrow().copy_selection(true);
+        }
+    });
     let weak = Rc::downgrade(&shell);
     copy_rejected.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
             let mut shell = shell.borrow_mut();
-            if let Some(text) = shell.rejected_input.take() { shell.text.clipboard().set_text(&text); }
+            if let Some(text) = shell.rejected_input.take() {
+                shell.text.clipboard().set_text(&text);
+            }
         }
     });
     wire_input(&shell);
