@@ -3,6 +3,7 @@
 //! The store owns its stable application lock; runtime owns epoch admission,
 //! session lifecycle/watermarks and lock ordering against active libraries.
 
+use super::codec::record::{digest, exact_keys, field, hex, object, parse_id, parse_u64, unhex};
 use super::{
     atomic::{FileSnapshot, FileStamp, WriteExpectation, WriteStage, atomic_write, inspect},
     failure,
@@ -17,7 +18,6 @@ use crate::api::{
     RecoveryKey, RecoveryOriginStatus, RecoverySummary, RecoveryVersion, Revision, Timestamp,
     validate_body,
 };
-use super::codec::record::{digest, exact_keys, field, hex, object, parse_id, parse_u64, unhex};
 use rustix::fs::{self, Mode};
 use std::{io, os::unix::ffi::OsStrExt};
 use toml::{Table, Value};
@@ -546,16 +546,20 @@ mod tests {
     use crate::{domain::OperationId, error::Effect};
     use std::{
         env, fs as stdfs,
-        os::unix::{fs::{DirBuilderExt, MetadataExt}, process::ExitStatusExt},
         io::{BufRead, BufReader, Write},
-        process::{Command, Stdio},
+        os::unix::{
+            fs::{DirBuilderExt, MetadataExt},
+            process::ExitStatusExt,
+        },
         path::PathBuf,
+        process::{Command, Stdio},
     };
 
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let base = env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
+            let base =
+                env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
             let path = base.join(format!(
                 "rs-notes-recovery-{}",
                 OperationId::generate().unwrap()
@@ -747,9 +751,15 @@ mod tests {
     #[test]
     fn process_kill_at_every_snapshot_publication_stage_keeps_complete_record() {
         for stage in [
-            WriteStage::BeforeStage, WriteStage::BeforeWrite, WriteStage::AfterWrite,
-            WriteStage::BeforeFileSync, WriteStage::AfterFileSync, WriteStage::BeforeRecheck,
-            WriteStage::BeforeRename, WriteStage::AfterRename, WriteStage::BeforeDirectorySync,
+            WriteStage::BeforeStage,
+            WriteStage::BeforeWrite,
+            WriteStage::AfterWrite,
+            WriteStage::BeforeFileSync,
+            WriteStage::AfterFileSync,
+            WriteStage::BeforeRecheck,
+            WriteStage::BeforeRename,
+            WriteStage::AfterRename,
+            WriteStage::BeforeDirectorySync,
             WriteStage::AfterDirectorySync,
         ] {
             let fixture = Fixture::new();
@@ -763,15 +773,28 @@ mod tests {
             let mut candidate = initial.clone();
             candidate.generation = DraftGeneration::new(2);
             candidate.body = "new complete\r\nTiếng Việt 😀".into();
-            stdfs::write(fixture.0.join(".crash-fixture"), b"CORE004 synthetic recovery fixture\n").unwrap();
+            stdfs::write(
+                fixture.0.join(".crash-fixture"),
+                b"CORE004 synthetic recovery fixture\n",
+            )
+            .unwrap();
             stdfs::write(fixture.0.join("candidate.toml"), candidate.bytes().unwrap()).unwrap();
             let mut child = Command::new(env::current_exe().unwrap())
-                .args(["--exact", "storage::recovery::tests::recovery_kill_probe", "--ignored", "--nocapture"])
+                .args([
+                    "--exact",
+                    "storage::recovery::tests::recovery_kill_probe",
+                    "--ignored",
+                    "--nocapture",
+                ])
                 .env("RS_NOTES_RECOVERY_CRASH_ROOT", &fixture.0)
                 .env("RS_NOTES_RECOVERY_CRASH_STAGE", format!("{stage:?}"))
-                .stdout(Stdio::piped()).spawn().unwrap();
-            let ready = BufReader::new(child.stdout.take().unwrap()).lines()
-                .map_while(Result::ok).any(|line| line.contains("CORE004_RECOVERY_KILL_READY"));
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let ready = BufReader::new(child.stdout.take().unwrap())
+                .lines()
+                .map_while(Result::ok)
+                .any(|line| line.contains("CORE004_RECOVERY_KILL_READY"));
             if !ready {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -785,7 +808,16 @@ mod tests {
             assert_eq!(list.entries.len(), 1);
             let item = &list.entries[0];
             let reopened = store.read(initial.key, &item.version).unwrap();
-            let expected = if matches!(stage, WriteStage::AfterRename | WriteStage::BeforeDirectorySync | WriteStage::AfterDirectorySync) { &candidate } else { &initial };
+            let expected = if matches!(
+                stage,
+                WriteStage::AfterRename
+                    | WriteStage::BeforeDirectorySync
+                    | WriteStage::AfterDirectorySync
+            ) {
+                &candidate
+            } else {
+                &initial
+            };
             assert_eq!(reopened.record.generation, expected.generation, "{stage:?}");
             assert_eq!(reopened.record.body, expected.body, "{stage:?}");
             eprintln!("CORE004 recovery SIGKILL/restart verified at {stage:?}");
@@ -795,11 +827,24 @@ mod tests {
     #[test]
     #[ignore = "child-only crash probe invoked by parent process-kill fixture"]
     fn recovery_kill_probe() {
-        let path = PathBuf::from(env::var_os("RS_NOTES_RECOVERY_CRASH_ROOT").expect("synthetic parent fixture"));
-        assert!(path.file_name().unwrap().to_string_lossy().starts_with("rs-notes-recovery-"));
-        assert_eq!(stdfs::read(path.join(".crash-fixture")).unwrap(), b"CORE004 synthetic recovery fixture\n");
+        let path = PathBuf::from(
+            env::var_os("RS_NOTES_RECOVERY_CRASH_ROOT").expect("synthetic parent fixture"),
+        );
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("rs-notes-recovery-")
+        );
+        assert_eq!(
+            stdfs::read(path.join(".crash-fixture")).unwrap(),
+            b"CORE004 synthetic recovery fixture\n"
+        );
         let bytes = stdfs::read(path.join("candidate.toml")).unwrap();
-        let table = std::str::from_utf8(&bytes).unwrap().parse::<Table>().unwrap();
+        let table = std::str::from_utf8(&bytes)
+            .unwrap()
+            .parse::<Table>()
+            .unwrap();
         let library = parse_id::<LibraryId>(field(&table, "library_id").unwrap()).unwrap();
         let note = parse_id::<NoteId>(field(&table, "note_id").unwrap()).unwrap();
         let id = parse_id::<RecoveryId>(field(&table, "recovery_id").unwrap()).unwrap();
@@ -817,5 +862,4 @@ mod tests {
         });
         panic!("requested crash stage not reached");
     }
-
 }

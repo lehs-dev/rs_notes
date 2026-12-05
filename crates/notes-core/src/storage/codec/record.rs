@@ -22,7 +22,9 @@ pub(crate) fn unhex(text: &str) -> Result<Vec<u8>, CoreError> {
         return Err(invalid());
     }
     text.as_bytes()
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let digit = |value| {
                 if value <= b'9' {
@@ -63,7 +65,9 @@ pub(crate) fn exact_keys(table: &Table, keys: &[&str]) -> Result<(), CoreError> 
     Ok(())
 }
 
-pub(crate) fn parse_id<T: std::str::FromStr + std::fmt::Display>(value: &str) -> Result<T, CoreError> {
+pub(crate) fn parse_id<T: std::str::FromStr + std::fmt::Display>(
+    value: &str,
+) -> Result<T, CoreError> {
     let id: T = value.parse().map_err(|_| invalid())?;
     if id.to_string() != value {
         return Err(invalid());
@@ -78,4 +82,3 @@ pub(crate) fn parse_u64(text: &str) -> Result<u64, CoreError> {
     }
     Ok(value)
 }
-
