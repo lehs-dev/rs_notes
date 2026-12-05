@@ -115,9 +115,21 @@ impl Anchors {
     }
 
     /// Convert a batch of logical boundaries using one anchor census.
-    pub(crate) fn native_ranges(&self, buffer: &gtk::TextBuffer, ranges: &[(i32, i32)]) -> Vec<Option<(i32, i32)>> {
+    pub(crate) fn native_ranges(
+        &self,
+        buffer: &gtk::TextBuffer,
+        ranges: &[(i32, i32)],
+    ) -> Vec<Option<(i32, i32)>> {
         let positions = self.positions(buffer);
-        ranges.iter().map(|&(start, end)| Some((native_offset(&positions, start)?, native_offset(&positions, end)?))).collect()
+        ranges
+            .iter()
+            .map(|&(start, end)| {
+                Some((
+                    native_offset(&positions, start)?,
+                    native_offset(&positions, end)?,
+                ))
+            })
+            .collect()
     }
 
     pub(crate) fn deletion(

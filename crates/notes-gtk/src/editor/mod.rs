@@ -2,8 +2,8 @@
 //! Native projection boundary. The displayed buffer is not the save source.
 
 pub(crate) mod anchors;
-pub(crate) mod intent;
 pub(crate) mod find;
+pub(crate) mod intent;
 pub(crate) mod links;
 pub(crate) mod paste;
 
