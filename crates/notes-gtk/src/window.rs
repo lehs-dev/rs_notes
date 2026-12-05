@@ -430,16 +430,21 @@ impl Shell {
         }
     }
 
+    fn toggle_task(&mut self) {
+        if self.preedit.get() || !self.can_edit() { return; }
+        let (_, focus) = self.offsets();
+        let node = self.draft.as_ref().and_then(|draft| crate::editor::task_at(&draft.editor_snapshot(), focus));
+        if let Some(node_id) = node { self.edit_command(EditOperation::ToggleTask { node_id }); }
+        else { self.tell(&tr("Place the caret inside a checklist item.")); }
+    }
+
     fn copy_selection(&self, markdown: bool) {
         if let Some(draft) = &self.draft {
             let (anchor, focus) = self.offsets();
             if let Ok(payload) = draft.copy_selection(anchor, focus) {
-                let text = if markdown {
-                    payload.markdown.unwrap_or(payload.plain)
-                } else {
-                    payload.plain
-                };
-                self.text.clipboard().set_text(&text);
+                if crate::editor::copy_payload(&self.text.clipboard(), payload, markdown).is_err() {
+                    self.tell(&tr("Clipboard unavailable; draft retained."));
+                }
             }
         }
     }
@@ -1231,6 +1236,7 @@ pub(crate) fn present(app: &adw::Application) {
     let heading = button("Heading");
     let checklist = button("Checklist");
     let copy_markdown = button("Copy Markdown");
+    let toggle_task = button("Toggle task");
     for action in [
         &undo,
         &redo,
@@ -1238,6 +1244,7 @@ pub(crate) fn present(app: &adw::Application) {
         &italic,
         &heading,
         &checklist,
+        &toggle_task,
         &copy_markdown,
     ] {
         editor_actions.append(action);
@@ -1555,6 +1562,17 @@ pub(crate) fn present(app: &adw::Application) {
             }
         });
     }
+    let weak = Rc::downgrade(&shell);
+    toggle_task.connect_clicked(move |_| {
+        if let Some(shell) = weak.upgrade() { shell.borrow_mut().toggle_task(); }
+    });
+    let weak = Rc::downgrade(&shell);
+    text.connect_copy_clipboard(move |view| {
+        if let Some(shell) = weak.upgrade() && let Ok(shell) = shell.try_borrow() {
+            shell.copy_selection(false);
+        }
+        view.stop_signal_emission_by_name("copy-clipboard");
+    });
     let weak = Rc::downgrade(&shell);
     copy_markdown.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {

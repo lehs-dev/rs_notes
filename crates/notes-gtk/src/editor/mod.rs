@@ -93,55 +93,97 @@ fn tag(buffer: &gtk::TextBuffer, name: &str) -> gtk::TextTag {
     tag
 }
 
-fn spans(snapshot: &EditorSnapshot, range: ByteRange) -> impl Iterator<Item = ByteRange> + '_ {
-    snapshot.projection.iter().flat_map(move |projection| {
-        projection
-            .mapping
-            .iter()
-            .filter_map(move |entry| match entry.representation {
-                SourceRepresentation::Source(source)
-                    if source.start >= range.start && source.end <= range.end =>
-                {
-                    Some(entry.visible)
-                }
-                _ => None,
-            })
-    })
+struct PaintMap {
+    // Source-sorted literal mappings; visible offsets use a single
+    // Unicode scalar boundary table, not a full prefix scan per tag.
+    spans: Vec<(ByteRange, ByteRange)>,
+    boundaries: Vec<usize>,
 }
 
-fn paint(buffer: &gtk::TextBuffer, snapshot: &EditorSnapshot, range: ByteRange, name: &str) {
-    for span in spans(snapshot, range) {
-        if let (Some(start), Some(end)) = (
-            byte_char(visible(snapshot), span.start),
-            byte_char(visible(snapshot), span.end),
-        ) {
-            buffer.apply_tag(
-                &tag(buffer, name),
-                &buffer.iter_at_offset(start),
-                &buffer.iter_at_offset(end),
-            );
+impl PaintMap {
+    fn new(snapshot: &EditorSnapshot) -> Self {
+        let mut spans = snapshot.projection.iter().flat_map(|projection| projection.mapping.iter().filter_map(|entry| {
+            match entry.representation {
+                SourceRepresentation::Source(source) => Some((source, entry.visible)),
+                _ => None,
+            }
+        })).collect::<Vec<_>>();
+        spans.sort_by_key(|(source, _)| (source.start, source.end));
+        Self {
+            spans,
+            boundaries: visible(snapshot).char_indices().map(|(offset, _)| offset)
+                .chain(std::iter::once(visible(snapshot).len())).collect(),
+        }
+    }
+
+    fn char_at(&self, byte: usize) -> Option<i32> {
+        i32::try_from(self.boundaries.binary_search(&byte).ok()?).ok()
+    }
+
+    fn visible_spans(&self, range: ByteRange) -> impl Iterator<Item = ByteRange> + '_ {
+        let start = self.spans.partition_point(|(source, _)| source.start < range.start);
+        self.spans[start..].iter().take_while(move |(source, _)| source.start < range.end)
+            .filter_map(move |(source, visible)| (source.end <= range.end).then_some(*visible))
+    }
+
+    fn paint(&self, buffer: &gtk::TextBuffer, range: ByteRange, name: &str) {
+        let tag = tag(buffer, name);
+        for span in self.visible_spans(range) {
+            if let (Some(start), Some(end)) = (self.char_at(span.start), self.char_at(span.end)) {
+                buffer.apply_tag(&tag, &buffer.iter_at_offset(start), &buffer.iter_at_offset(end));
+            }
+        }
+    }
+
+    fn nodes(&self, buffer: &gtk::TextBuffer, entries: &[DocumentNode]) {
+        for node in entries {
+            let name = match node.kind {
+                NodeKind::Strong => Some("rs-bold"),
+                NodeKind::Emphasis => Some("rs-italic"),
+                NodeKind::Strike => Some("rs-strike"),
+                NodeKind::Code | NodeKind::CodeBlock => Some("rs-code"),
+                NodeKind::Link { .. } => Some("rs-link"),
+                NodeKind::Heading(1) => Some("rs-h1"),
+                NodeKind::Heading(2) => Some("rs-h2"),
+                NodeKind::Heading(_) => Some("rs-h3"),
+                NodeKind::Opaque => Some("rs-protected"),
+                _ => None,
+            };
+            if let Some(name) = name { self.paint(buffer, node.source, name); }
+            self.nodes(buffer, &node.children);
         }
     }
 }
 
-fn nodes(buffer: &gtk::TextBuffer, snapshot: &EditorSnapshot, entries: &[DocumentNode]) {
-    for node in entries {
-        let name = match node.kind {
-            NodeKind::Strong => Some("rs-bold"),
-            NodeKind::Emphasis => Some("rs-italic"),
-            NodeKind::Strike => Some("rs-strike"),
-            NodeKind::Code | NodeKind::CodeBlock => Some("rs-code"),
-            NodeKind::Link { .. } => Some("rs-link"),
-            NodeKind::Heading(1) => Some("rs-h1"),
-            NodeKind::Heading(2) => Some("rs-h2"),
-            NodeKind::Heading(_) => Some("rs-h3"),
-            NodeKind::Opaque => Some("rs-protected"),
-            _ => None,
-        };
-        if let Some(name) = name {
-            paint(buffer, snapshot, node.source, name);
+pub(crate) fn task_at(snapshot: &EditorSnapshot, offset: i32) -> Option<notes_core::editor::NodeId> {
+    let position = char_byte(visible(snapshot), offset)?;
+    let projection = snapshot.projection.as_ref()?;
+    let map = PaintMap::new(snapshot);
+    fn walk(nodes: &[DocumentNode], map: &PaintMap, position: usize) -> Option<notes_core::editor::NodeId> {
+        for node in nodes {
+            if let Some(id) = walk(&node.children, map, position) { return Some(id); }
+            if matches!(node.kind, NodeKind::ListItem { task: Some(_) })
+                && map.visible_spans(node.source).any(|span| span.start <= position && position < span.end)
+            {
+                return Some(node.id);
+            }
         }
-        nodes(buffer, snapshot, &node.children);
+        None
+    }
+    walk(&projection.blocks, &map, position)
+}
+
+pub(crate) fn copy_payload(clipboard: &gtk::gdk::Clipboard, payload: notes_core::editor::ClipboardPayload, markdown_only: bool) -> Result<(), gtk::glib::BoolError> {
+    if markdown_only {
+        clipboard.set_text(&payload.markdown.unwrap_or(payload.plain));
+        return Ok(());
+    }
+    let plain = gtk::gdk::ContentProvider::for_value(&payload.plain.to_value());
+    if let Some(markdown) = payload.markdown {
+        let md = gtk::gdk::ContentProvider::for_bytes("text/markdown", &gtk::glib::Bytes::from_owned(markdown.into_bytes()));
+        clipboard.set_content(Some(&gtk::gdk::ContentProvider::new_union(&[plain, md])))
+    } else {
+        clipboard.set_content(Some(&plain))
     }
 }
 
@@ -166,9 +208,10 @@ pub(crate) fn render(buffer: &gtk::TextBuffer, snapshot: &EditorSnapshot) -> boo
     }
     buffer.remove_all_tags(&buffer.start_iter(), &buffer.end_iter());
     if let Some(projection) = &snapshot.projection {
-        nodes(buffer, snapshot, &projection.blocks);
+        let map = PaintMap::new(snapshot);
+        map.nodes(buffer, &projection.blocks);
         for range in &projection.protected_ranges {
-            paint(buffer, snapshot, *range, "rs-protected");
+            map.paint(buffer, *range, "rs-protected");
         }
     }
     let (Some(anchor), Some(focus)) = (
@@ -219,4 +262,57 @@ mod tests {
             snapshot.projection.as_ref().map(|p| p.generation)
         );
     }
+    #[test]
+    fn task_lookup_uses_current_projected_node_identity() {
+        let session = EditorSession::open("- [ ] đầu\n- [x] cuối\n".into(), EditorMode::Rich).ok().unwrap();
+        let snapshot = session.snapshot();
+        let first = byte_char(visible(&snapshot), visible(&snapshot).find("đầu").unwrap()).unwrap();
+        let second = byte_char(visible(&snapshot), visible(&snapshot).find("cuối").unwrap()).unwrap();
+        assert_ne!(task_at(&snapshot, first).unwrap(), task_at(&snapshot, second).unwrap());
+        assert!(task_at(&snapshot, -1).is_none());
+    }
+
+    /// Requires real GTK initialization. Run explicitly on reference GNOME
+    /// host; ordinary headless CI does not claim this native evidence.
+    #[test]
+    #[ignore = "native GTK display required; explicit E2 fixture"]
+    fn native_buffer_projection_tags_selection_history_and_clipboard() {
+        use notes_core::editor::{EditOperation, EditRequest};
+        gtk::init().unwrap();
+        let view = gtk::TextView::new();
+        let buffer = view.buffer();
+        buffer.set_enable_undo(false);
+        let original = "# Tiếng Việt\r\n\r\n**đ😀** and *italic*\r\n";
+        let mut session = EditorSession::open(original.into(), EditorMode::Rich).ok().unwrap();
+        let initial = session.snapshot();
+        assert!(render(&buffer, &initial));
+        let text = visible(&initial);
+        let start = text.find("đ😀").unwrap();
+        let from = byte_char(text, start).unwrap();
+        let to = byte_char(text, start + "đ😀".len()).unwrap();
+        let bold = buffer.tag_table().lookup("rs-bold").unwrap();
+        assert!(buffer.iter_at_offset(from).has_tag(&bold));
+        let selected = selection(&initial, from, to).unwrap();
+        let copied = session.copy(selected).ok().unwrap();
+        assert_eq!(copied.plain, "đ😀");
+        assert_eq!(copied.markdown.as_deref(), Some("**đ😀**"));
+        copy_payload(&view.clipboard(), copied, false).unwrap();
+        assert!(view.clipboard().formats().contain_mime_type("text/markdown"));
+        let receipt = session.apply(EditRequest {
+            expected_generation: initial.generation,
+            expected_projection: initial.projection.as_ref().map(|p| p.generation),
+            selection: selected,
+            operation: EditOperation::InsertText { text: "ệ😀".into() },
+        }).ok().unwrap();
+        assert!(receipt.changed && render(&buffer, &receipt.snapshot));
+        assert!(render(&buffer, &session.undo().ok().unwrap().snapshot));
+        assert_eq!(session.snapshot().body, original);
+        let source = session.set_mode(EditorMode::Source).ok().unwrap().snapshot;
+        assert!(render(&buffer, &source));
+        assert_eq!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).as_str(), original);
+        assert!(render(&buffer, &session.set_mode(EditorMode::Rich).ok().unwrap().snapshot));
+        assert_eq!(session.snapshot().body, original);
+        eprintln!("CORE012 native buffer tags, Unicode selection, history, clipboard MIME and no-edit source roundtrip verified");
+    }
+
 }
