@@ -1068,6 +1068,7 @@ pub(super) fn patch_with_typing_marks(
         end: body.len() - suffix,
     };
     let mut result = Patch::new(range, candidate[start..candidate.len() - suffix].to_owned());
+    result.affected = structural_scope(projection, range);
     result.expected_visible = initial.expected_visible;
     result.projected_caret = Some(inserted.end);
     Ok(result)
