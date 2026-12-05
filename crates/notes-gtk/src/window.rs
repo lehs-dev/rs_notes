@@ -160,7 +160,11 @@ impl Shell {
         let Some(draft) = &self.draft else {
             return;
         };
-        if draft.has_flights() || self.preedit.get() || self.transition.is_some() || self.transition_id.is_some() {
+        if draft.has_flights()
+            || self.preedit.get()
+            || self.transition.is_some()
+            || self.transition_id.is_some()
+        {
             self.tell(&tr(
                 "Wait for outstanding writes or IME composition before discarding.",
             ));
@@ -415,7 +419,10 @@ impl Shell {
 
     fn can_discard_snapshot(&self, summary: &RecoverySummary) -> bool {
         self.can(Capability::DiscardRecoveryDraft)
-            && self.draft.as_ref().is_none_or(|draft| draft.session() != summary.key.session_id)
+            && self
+                .draft
+                .as_ref()
+                .is_none_or(|draft| draft.session() != summary.key.session_id)
     }
 
     fn confirm_discard_snapshot(&self) {
@@ -423,7 +430,9 @@ impl Shell {
             return;
         };
         if !self.can_discard_snapshot(&draft.summary) {
-            self.recovery_view.tell(&tr("Close the active editing session before discarding its recovery stream."));
+            self.recovery_view.tell(&tr(
+                "Close the active editing session before discarding its recovery stream.",
+            ));
             return;
         }
         let summary = draft.summary.clone();
@@ -738,7 +747,9 @@ impl Shell {
                                 }
                             }
                             notes_core::api::EventKind::RecoveryRequired { .. } => {
-                                if let Some(library) = &mut self.library { library.access = LibraryAccess::RecoveryRequired; }
+                                if let Some(library) = &mut self.library {
+                                    library.access = LibraryAccess::RecoveryRequired;
+                                }
                                 self.tell(&tr("Storage recovery required; do not retry blindly."));
                             }
                             _ => {}
@@ -797,9 +808,17 @@ impl Shell {
             .set_sensitive(idle && self.writable() && self.can(Capability::CreateNote));
         self.save_now
             .set_sensitive(self.draft.is_some() && self.can(Capability::SaveBody));
-        self.recover.set_sensitive(self.can(Capability::ListRecoveryDrafts) || self.selected_recovery.is_some());
+        self.recover.set_sensitive(
+            self.can(Capability::ListRecoveryDrafts) || self.selected_recovery.is_some(),
+        );
         self.copy.set_sensitive(self.draft.is_some());
-        self.discard_ram.set_sensitive(idle && !self.preedit.get() && self.draft.as_ref().is_some_and(|draft| !draft.has_flights()));
+        self.discard_ram.set_sensitive(
+            idle && !self.preedit.get()
+                && self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| !draft.has_flights()),
+        );
         self.export.set_sensitive(
             self.draft.is_some()
                 && self.can(Capability::ExportDraft)
