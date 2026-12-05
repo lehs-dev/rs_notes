@@ -5,7 +5,6 @@
 
 use super::{
     atomic::{FileSnapshot, FileStamp, WriteExpectation, atomic_write, inspect, move_directory, move_file},
-    catalog::Catalog,
     codec::{manifests::FolderManifest, note::NoteDocument},
     export_guard::inspect_direct,
     failure,

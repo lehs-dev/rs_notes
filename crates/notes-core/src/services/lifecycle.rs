@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Synchronous lifecycle coordinator; runtime owns epoch/admission and
+//! composes the two private ports. A durable storage receipt is never
+//! rolled back or turned into a failed save by derived-index errors.
+
+use crate::{
+    api::{
+        AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning, Effect, ErrorCode,
+        FolderId, FolderInfo, FolderName, FolderVersion, IndexStatus, ListScope, MutationReceipt,
+        NoteId, NoteList, NoteLocation, NoteLocationKind, NoteSummary, NoteVersion, OpenMode,
+        ProjectionGeneration, RecoveryHint, SaveBodyReceipt, SaveBodyRequest, SearchQuery,
+        SearchResults, SettingsPatch, SortDirection, SortField, SortSpec, Timestamp,
+        VersionedNote, WarningCode,
+    },
+    markdown::{self, DerivedText},
+    ports::{
+        search::{IndexBinding, IndexChange, SearchIndexPort},
+        storage::{LibraryScan, StoragePort},
+    },
+};
+use std::{collections::BTreeMap, path::Path};
+
+fn error(code: ErrorCode) -> CoreError {
+    CoreError {
+        code,
+        effect: Effect::NoChange,
+        context: Default::default(),
+        recovery: RecoveryHint::RetryAfterCheck,
+    }
+}
+
+fn index_warning() -> CoreWarning {
+    CoreWarning {
+        code: WarningCode::IndexDegraded,
+        context: Default::default(),
+    }
+}
+
+fn derived(body: &str) -> Result<DerivedText, CoreError> {
+    markdown::parse(body, ProjectionGeneration::default())
+        .map(|parsed| parsed.derived)
+        .map_err(|_| error(ErrorCode::InvalidInput))
+}
+
+fn summary(note: &VersionedNote, derived: DerivedText) -> Result<NoteSummary, CoreError> {
+    let folder_id = note.note.location.folder_id()
+        .ok_or_else(|| error(ErrorCode::WrongLocation))?;
+    Ok(NoteSummary {
+        id: note.note.id,
+        folder_id,
+        title: derived.title,
+        preview: derived.preview,
+        created_at: note.note.created_at,
+        updated_at: note.note.updated_at,
+        pinned: note.note.pinned,
+        tags: note.note.tags.clone(),
+        version: note.version.clone(),
+    })
+}
+
+fn binding(scan: &LibraryScan) -> IndexBinding {
+    IndexBinding {
+        library: scan.id,
+        root_fingerprint: scan.root_fingerprint,
+    }
+}
+
+fn same_scan(left: &LibraryScan, right: &LibraryScan) -> bool {
+    binding(left) == binding(right)
+        && left.access == right.access
+        && left.default_folder_id == right.default_folder_id
+        && left.issues.is_empty() == right.issues.is_empty()
+        && left.folders.len() == right.folders.len()
+        && left.notes.len() == right.notes.len()
+        && left.folders.iter().zip(&right.folders).all(|(a,b)| a.id == b.id && a.version == b.version)
+        && left.notes.iter().zip(&right.notes).all(|(a,b)| a.id == b.id && a.version == b.version)
+}
+
+struct View {
+    scan: LibraryScan,
+    notes: BTreeMap<NoteId, VersionedNote>,
+}
+
+fn capture(storage: &mut dyn StoragePort) -> Result<View, CoreError> {
+    let before = storage.scan()?;
+    let mut notes = BTreeMap::new();
+    for note in storage.committed_notes()? {
+        if note.note.location.folder_id().is_none()
+            || notes.insert(note.note.id, note).is_some()
+        {
+            return Err(error(ErrorCode::InternalInvariant));
+        }
+    }
+    let after = storage.scan()?;
+    if !same_scan(&before, &after) {
+        return Err(error(ErrorCode::RevisionConflict));
+    }
+    let mut count = 0;
+    for header in &after.notes {
+        if header.location.folder_id().is_some() {
+            count += 1;
+            if !notes.get(&header.id).is_some_and(|note| note.version == header.version) {
+                return Err(error(ErrorCode::RevisionConflict));
+            }
+        }
+    }
+    if count != notes.len() {
+        return Err(error(ErrorCode::RevisionConflict));
+    }
+    Ok(View { scan: after, notes })
+}
+
+pub(crate) struct Lifecycle {
+    storage: Box<dyn StoragePort>,
+    index: Box<dyn SearchIndexPort>,
+    view: Option<View>,
+    generation: CatalogGeneration,
+    index_ok: bool,
+}
+
+impl Lifecycle {
+    pub(crate) fn new(storage: Box<dyn StoragePort>, index: Box<dyn SearchIndexPort>) -> Self {
+        Self {
+            storage,
+            index,
+            view: None,
+            generation: CatalogGeneration::default(),
+            index_ok: false,
+        }
+    }
+
+    pub(crate) fn generation(&self) -> CatalogGeneration {
+        self.generation
+    }
+
+    pub(crate) fn index_status(&self) -> IndexStatus {
+        if self.index_ok {
+            self.index.status(self.generation)
+        } else {
+            IndexStatus::Unavailable
+        }
+    }
+
+    pub(crate) fn open(
+        &mut self,
+        path: &Path,
+        mode: OpenMode,
+        now: Timestamp,
+    ) -> Result<MutationReceipt<LibraryScan>, CoreError> {
+        let next = self.generation.checked_next()?;
+        let scan = self.storage.open(path, mode, now)?;
+        // From this point storage has switched. Never serve old-root
+        // snapshots even if a scan or derived-index activation fails.
+        self.view = None;
+        self.index_ok = false;
+        self.generation = next;
+        if let Ok(view) = capture(self.storage.as_mut())
+            && binding(&view.scan) == binding(&scan)
+        {
+            let snapshots = view.notes.values().cloned().collect::<Vec<_>>();
+            self.index_ok = self.index.activate(binding(&view.scan), next, &snapshots).is_ok();
+            self.view = Some(view);
+        }
+        Ok(MutationReceipt {
+            value: scan,
+            catalog_generation: next,
+            warnings: if self.index_ok { Vec::new() } else { vec![index_warning()] },
+        })
+    }
+
+    // Refresh from authority before any read/mutation. Do not assume an
+    // old catalog or an index generation is proof of current file identity.
+    fn refresh(&mut self) -> Result<(), CoreError> {
+        let next_view = match capture(self.storage.as_mut()) {
+            Ok(view) => view,
+            Err(failure) => {
+                self.view = None;
+                self.index_ok = false;
+                return Err(failure);
+            }
+        };
+        if self.view.as_ref().is_some_and(|view| same_scan(&view.scan, &next_view.scan)) {
+            self.view = Some(next_view);
+            return Ok(());
+        }
+        let next = self.generation.checked_next()?;
+        self.publish_view(next_view, next);
+        Ok(())
+    }
+
+    fn publish_view(&mut self, view: View, next: CatalogGeneration) {
+        let previous = self.generation;
+        let root = binding(&view.scan);
+        let result = match self.view.as_ref() {
+            Some(old) if self.index_ok && binding(&old.scan) == root => {
+                let mut changes = Vec::new();
+                for id in old.notes.keys() {
+                    if !view.notes.contains_key(id) {
+                        changes.push(IndexChange::Remove(*id));
+                    }
+                }
+                for (id, note) in &view.notes {
+                    if old.notes.get(id).is_none_or(|old| old.version != note.version) {
+                        changes.push(IndexChange::Upsert(note));
+                    }
+                }
+                self.index.apply(previous, next, &changes)
+            }
+            _ => {
+                let notes = view.notes.values().cloned().collect::<Vec<_>>();
+                self.index.activate(root, next, &notes)
+            }
+        };
+        self.generation = next;
+        self.index_ok = result.is_ok();
+        self.view = Some(view);
+    }
+
+    fn prepare_mutation(&mut self) -> Result<CatalogGeneration, CoreError> {
+        self.refresh()?;
+        self.generation.checked_next().map_err(Into::into)
+    }
+
+    fn finish<T>(&mut self, value: T, next: CatalogGeneration, changed: bool) -> MutationReceipt<T> {
+        // Storage has already acknowledged durability. Refresh errors
+        // invalidate the view/index, but the durable receipt survives.
+        match capture(self.storage.as_mut()) {
+            Ok(view) if changed || self.view.as_ref().is_none_or(|old| !same_scan(&old.scan, &view.scan)) => {
+                self.publish_view(view, next);
+            }
+            Ok(view) => self.view = Some(view),
+            Err(_) => {
+                self.view = None;
+                self.index_ok = false;
+                self.generation = next;
+            }
+        }
+        MutationReceipt {
+            value,
+            catalog_generation: self.generation,
+            warnings: if self.index_ok { Vec::new() } else { vec![index_warning()] },
+        }
+    }
+
+    fn view(&self) -> Result<&View, CoreError> {
+        self.view.as_ref().ok_or_else(|| error(ErrorCode::NotFound))
+    }
+
+    pub(crate) fn catalog(&mut self) -> Result<CatalogSnapshot, CoreError> {
+        self.refresh()?;
+        let view = self.view()?;
+        let active_total = u64::try_from(view.notes.len()).map_err(|_| error(ErrorCode::InternalInvariant))?;
+        let trash_total = u64::try_from(view.scan.notes.iter().filter(|note| note.location == NoteLocation::Trash).count())
+            .map_err(|_| error(ErrorCode::InternalInvariant))?;
+        Ok(CatalogSnapshot {
+            generation: self.generation,
+            folders: view.scan.folders.clone(),
+            active_total,
+            trash_total,
+            issues: view.scan.issues.clone(),
+        })
+    }
+
+    pub(crate) fn list(&mut self, scope: ListScope, sort: SortSpec) -> Result<NoteList, CoreError> {
+        self.refresh()?;
+        let view = self.view()?;
+        if let ListScope::Folder(id) = scope
+            && !view.scan.folders.iter().any(|folder| folder.id == id)
+        {
+            return Err(error(ErrorCode::NotFound));
+        }
+        let mut rows = Vec::new();
+        for note in view.notes.values() {
+            if matches!(scope, ListScope::Folder(id) if note.note.folder_id != Some(id)) {
+                continue;
+            }
+            rows.push(summary(note, derived(&note.note.body)?)?);
+        }
+        rows.sort_by(|a,b| {
+            let ordering = match sort.field {
+                SortField::CreatedAt => a.created_at.cmp(&b.created_at),
+                SortField::UpdatedAt => a.updated_at.cmp(&b.updated_at),
+                SortField::Title => a.title.as_ref().map(|text| caseless::default_case_fold_str(text))
+                    .cmp(&b.title.as_ref().map(|text| caseless::default_case_fold_str(text))),
+            };
+            let ordering = match sort.direction {
+                SortDirection::Asc => ordering,
+                SortDirection::Desc => ordering.reverse(),
+            };
+            b.pinned.cmp(&a.pinned).then(ordering).then(a.id.cmp(&b.id))
+        });
+        Ok(NoteList { generation: self.generation, rows })
+    }
+
+    pub(crate) fn read_note(&mut self, id: NoteId, location: NoteLocationKind) -> Result<VersionedNote, CoreError> {
+        let note = self.storage.read_note(id, None)?;
+        if !matches!((location, note.note.location),
+            (NoteLocationKind::Active, NoteLocation::Active(_)) | (NoteLocationKind::Trash, NoteLocation::Trash))
+        {
+            return Err(error(ErrorCode::WrongLocation));
+        }
+        Ok(note)
+    }
+
+    pub(crate) fn create_note(&mut self, folder: FolderId, body: &str, now: Timestamp) -> Result<MutationReceipt<VersionedNote>, CoreError> {
+        derived(body)?;
+        let next = self.prepare_mutation()?;
+        let note = self.storage.create_note(folder, NoteId::generate()?, body, now)?;
+        Ok(self.finish(note, next, true))
+    }
+
+    pub(crate) fn save_body(&mut self, request: SaveBodyRequest, now: Timestamp) -> Result<MutationReceipt<SaveBodyReceipt>, CoreError> {
+        // Derive before the durable write, so parser limits cannot turn a
+        // successful save into a failed completion.
+        let text = derived(&request.body)?;
+        let folder_id = request.expected.location().folder_id().ok_or_else(|| error(ErrorCode::WrongLocation))?;
+        let next = self.prepare_mutation()?;
+        let note = self.storage.write_body(request.id, &request.expected, &request.body, now)?;
+        let changed = request.expected != note.version;
+        let receipt = SaveBodyReceipt {
+            id: request.id,
+            session_id: request.session_id,
+            generation: request.generation,
+            recovery_id: request.recovery_id,
+            version: note.version.clone(),
+            updated_at: note.note.updated_at,
+            summary: NoteSummary {
+                id: note.note.id,
+                folder_id,
+                title: text.title,
+                preview: text.preview,
+                created_at: note.note.created_at,
+                updated_at: note.note.updated_at,
+                pinned: note.note.pinned,
+                tags: note.note.tags,
+                version: note.version,
+            },
+            changed,
+        };
+        // CORE-008 owns same-stream cleanup; the receipt retains the exact
+        // session/generation/recovery identity, including durable no-op saves.
+        Ok(self.finish(receipt, next, changed))
+    }
+
+    pub(crate) fn pin(&mut self, id: NoteId, expected: &NoteVersion, pinned: bool) -> Result<MutationReceipt<VersionedNote>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let note = self.storage.set_pinned(id, expected, pinned)?;
+        let changed = note.version != *expected;
+        Ok(self.finish(note, next, changed))
+    }
+
+    pub(crate) fn move_note(&mut self, id: NoteId, expected: &NoteVersion, folder: FolderId) -> Result<MutationReceipt<VersionedNote>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let note = self.storage.move_note(id, expected, folder)?;
+        let changed = note.version != *expected;
+        Ok(self.finish(note, next, changed))
+    }
+
+    pub(crate) fn create_folder(&mut self, parent: Option<FolderId>, name: &str, now: Timestamp) -> Result<MutationReceipt<FolderInfo>, CoreError> {
+        let name = FolderName::new(name)?;
+        let next = self.prepare_mutation()?;
+        let folder = self.storage.create_folder(parent, FolderId::generate()?, name, now)?;
+        Ok(self.finish(folder, next, true))
+    }
+
+    pub(crate) fn rename_folder(&mut self, id: FolderId, expected: &FolderVersion, name: &str) -> Result<MutationReceipt<FolderInfo>, CoreError> {
+        let name = FolderName::new(name)?;
+        let next = self.prepare_mutation()?;
+        let folder = self.storage.rename_folder(id, expected, name)?;
+        let changed = folder.version != *expected;
+        Ok(self.finish(folder, next, changed))
+    }
+
+    pub(crate) fn move_folder(&mut self, id: FolderId, expected: &FolderVersion, parent: Option<FolderId>) -> Result<MutationReceipt<FolderInfo>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let folder = self.storage.move_folder(id, expected, parent)?;
+        let changed = folder.version != *expected;
+        Ok(self.finish(folder, next, changed))
+    }
+
+    pub(crate) fn settings(&self) -> Result<AppSettings, CoreError> {
+        self.storage.read_settings()
+    }
+
+    pub(crate) fn patch_settings(&mut self, patch: SettingsPatch) -> Result<AppSettings, CoreError> {
+        let mut settings = self.storage.read_settings()?;
+        if let Some(theme) = patch.theme { settings.theme = theme; }
+        if let Some(locale) = patch.locale { settings.locale = locale; }
+        if let Some(mode) = patch.editor_mode { settings.editor_mode = mode; }
+        if let Some(enabled) = patch.shell_search_enabled { settings.shell_search_enabled = enabled; }
+        self.storage.write_settings(&settings)?;
+        Ok(settings)
+    }
+
+    pub(crate) fn search(&mut self, query: &SearchQuery) -> Result<SearchResults, CoreError> {
+        self.refresh()?;
+        if !self.index_ok {
+            return Err(error(ErrorCode::IndexUnavailable));
+        }
+        self.index.query(self.generation, query)
+    }
+
+    pub(crate) fn rebuild_index(&mut self) -> Result<IndexStatus, CoreError> {
+        self.refresh()?;
+        let view = self.view()?;
+        let root = binding(&view.scan);
+        let snapshots = view.notes.values().cloned().collect::<Vec<_>>();
+        let generation = self.generation;
+        self.index_ok = false;
+        self.index.rebuild(root, generation, generation, &snapshots)?;
+        self.index_ok = true;
+        Ok(self.index_status())
+    }
+}
