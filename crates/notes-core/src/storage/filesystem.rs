@@ -873,8 +873,7 @@ impl StoragePort for FilesystemStorage {
     }
 
     fn inspect_export(&self, path: &Path) -> Result<ExportObservation, CoreError> {
-        // App-scoped; no active library is necessary. Portal aliases are
-        // not accepted here: runtime must establish supported mapping.
+        // App-scoped; the same guard also runs at publication.
         Ok(inspect_direct(path, &self.protected_roots()?)?.observation())
     }
 }

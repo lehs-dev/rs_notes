@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Direct-filesystem export inspection only. No token issuance, portal
-//! mapping or writer. Reject protected path/identity matches, unverified
-//! ancestry and unknown recognizable library markers. Reinspect before
-//! publication; ordinary rename is not external CAS.
+//! Shared export inspection and publication for direct filesystems.
+//! Reject protected roots and mappings with unverifiable backing ancestry.
+//! Reinspect before publication; ordinary rename is not external CAS.
 
 use super::{
     atomic::{FileStamp, WriteExpectation, WriteStage, atomic_write, inspect},
-    failure,
+    failure, os_error,
     paths::{Dir, Identity, Name, normalized_absolute},
 };
 use crate::{
     api::{CoreError, ErrorCode, ExportDurability, ExportReceipt, Revision},
     ports::storage::{ExistingDestination, ExportAuthorization, ExportObservation},
 };
-use rustix::fs::FileType;
+use rustix::fs::{FileType, FsWord, fstatfs};
 use std::{
     collections::BTreeSet,
     io,
@@ -23,6 +22,8 @@ use std::{
 
 const MAX_DIRECTORIES: usize = 100_000;
 const MAX_DEPTH: usize = 128;
+// Linux UAPI <linux/magic.h>. There is no distinct magic for fuse.portal.
+const FUSE_SUPER_MAGIC: FsWord = 0x6573_5546;
 
 pub(crate) struct ExportInspection {
     pub(crate) parent: Dir,
@@ -86,6 +87,17 @@ pub(crate) fn inspect_direct(
     let name = Name::new(path.file_name().ok_or_else(denied)?)?;
     let parent_path = path.parent().ok_or_else(denied)?;
     let parent = Dir::open_root(parent_path)?;
+    // The documents portal may give a protected backing object a different
+    // device/inode and hide its ancestors. Without a verified mapping, FUSE
+    // identities cannot establish that a destination is outside protected data.
+    // Test the open descriptors so aliases of the mount are covered too.
+    let require_direct = |dir: &Dir| {
+        if fstatfs(dir.fd()).map_err(os_error)?.f_type == FUSE_SUPER_MAGIC {
+            return Err(failure(ErrorCode::UnsupportedFilesystem));
+        }
+        Ok(())
+    };
+    require_direct(&parent)?;
     let mut identities = BTreeSet::new();
     for root in protected {
         let root = normalized_absolute(root)?;
@@ -102,7 +114,13 @@ pub(crate) fn inspect_direct(
         if ancestor == Path::new("/") {
             continue;
         }
-        let dir = Dir::open_root(ancestor)?;
+        let dir = if ancestor == parent_path {
+            parent.clone()
+        } else {
+            let dir = Dir::open_root(ancestor)?;
+            require_direct(&dir)?;
+            dir
+        };
         if identities.contains(&identity_key(dir.identity())) {
             return Err(denied());
         }
@@ -175,8 +193,8 @@ impl ExportInspection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::OperationId;
-    use std::{env, fs, os::unix::fs::symlink};
+    use crate::api::{Effect, OperationId};
+    use std::{env, ffi::OsStr, fs, os::unix::fs::symlink, process::Command};
 
     struct Fixture(PathBuf);
     impl Fixture {
@@ -254,9 +272,161 @@ mod tests {
         assert!(inspect_direct(&external.join("output"), &[fixture.0.join("alias")]).is_err());
         assert_eq!(fs::read(state.join("private")).unwrap(), b"keep");
     }
+
+    #[test]
+    fn publishes_to_direct_paths_and_rejects_protected_destinations() {
+        let fixture = Fixture::new();
+        let state = fixture.0.join("state");
+        fs::create_dir(&state).unwrap();
+        let protected = [state.clone()];
+        let external = fixture.0.join("output.md");
+        let private = state.join("private.md");
+        fs::write(&private, b"protected").unwrap();
+
+        publish(
+            &external,
+            &protected,
+            &ExportAuthorization::NoReplace,
+            b"first",
+            |_| Ok(()),
+        )
+        .unwrap();
+        let prior = inspect_direct(&external, &protected).unwrap().observation();
+        publish(
+            &external,
+            &protected,
+            &ExportAuthorization::Confirmed(prior.clone()),
+            b"second",
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&external).unwrap(), b"second");
+
+        for authorization in [
+            ExportAuthorization::NoReplace,
+            ExportAuthorization::Confirmed(prior),
+        ] {
+            let error = publish(&private, &protected, &authorization, b"blocked", |_| {
+                panic!("protected path reached staging")
+            })
+            .err()
+            .expect("publication must be rejected");
+            assert_eq!(
+                (error.code, error.effect),
+                (ErrorCode::InvalidPath, Effect::NoChange)
+            );
+        }
+        assert_eq!(
+            Revision::of_bytes(&fs::read(private).unwrap()),
+            Revision::of_bytes(b"protected")
+        );
+    }
+
+    struct TransientGrant(PathBuf);
+
+    impl TransientGrant {
+        fn export(path: &Path) -> Self {
+            let output = Command::new("flatpak")
+                .args(["document-export", "--transient", "--unique"])
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "synthetic document export failed");
+            let bytes = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+            Self(PathBuf::from(OsStr::from_bytes(bytes)))
+        }
+    }
+
+    impl Drop for TransientGrant {
+        fn drop(&mut self) {
+            let id = self.0.parent().and_then(Path::file_name).unwrap();
+            let result = Command::new("flatpak")
+                .args(["document-unexport", "--doc-id"])
+                .arg(id)
+                .status();
+            if !std::thread::panicking() {
+                assert!(
+                    result.unwrap().success(),
+                    "synthetic document unexport failed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an actual host document portal and Flatpak CLI"]
+    fn rejects_document_portal_directory_and_file_grants() {
+        let fixture = Fixture::new();
+        let managed = fixture.0.join("managed");
+        let state = fixture.0.join("state");
+        for root in [&managed, &state] {
+            fs::create_dir(root).unwrap();
+            fs::write(root.join("protected.md"), b"synthetic protected body\n").unwrap();
+        }
+        fs::write(managed.join("library.toml"), b"schema_version=1").unwrap();
+
+        for root in [&managed, &state] {
+            let direct = root.join("protected.md");
+            let before = Revision::of_bytes(&fs::read(&direct).unwrap());
+            let directory = TransientGrant::export(root);
+            let file = TransientGrant::export(&direct);
+            let protected = [managed.clone(), state.clone()];
+            for alias in [file.0.clone(), directory.0.join("protected.md")] {
+                assert_eq!(Revision::of_bytes(&fs::read(&alias).unwrap()), before);
+                let error = inspect_direct(&alias, &protected)
+                    .err()
+                    .expect("unverified alias was accepted");
+                assert_eq!(
+                    (error.code, error.effect),
+                    (ErrorCode::UnsupportedFilesystem, Effect::NoChange)
+                );
+
+                // Model a matching observation from a caller predating the guard.
+                let parent = Dir::open_root(alias.parent().unwrap()).unwrap();
+                let name = Name::new(alias.file_name().unwrap()).unwrap();
+                let prior = ExportInspection {
+                    existing: Some(inspect(&parent, &name).unwrap().unwrap().stamp),
+                    parent,
+                    name,
+                    path: alias.clone(),
+                }
+                .observation();
+                for authorization in [
+                    ExportAuthorization::NoReplace,
+                    ExportAuthorization::Confirmed(prior),
+                ] {
+                    let error = publish(&alias, &protected, &authorization, b"blocked", |_| {
+                        panic!("portal alias reached staging")
+                    })
+                    .err()
+                    .expect("publication must be rejected");
+                    assert_eq!(
+                        (error.code, error.effect),
+                        (ErrorCode::UnsupportedFilesystem, Effect::NoChange)
+                    );
+                }
+                assert_eq!(Revision::of_bytes(&fs::read(&direct).unwrap()), before);
+            }
+            let absent = directory.0.join("absent.md");
+            let error = publish(
+                &absent,
+                &protected,
+                &ExportAuthorization::NoReplace,
+                b"blocked",
+                |_| panic!("portal alias reached staging"),
+            )
+            .err()
+            .expect("publication must be rejected");
+            assert_eq!(
+                (error.code, error.effect),
+                (ErrorCode::UnsupportedFilesystem, Effect::NoChange)
+            );
+            assert!(!root.join("absent.md").exists());
+        }
+    }
+
     #[test]
     fn publication_faults_preserve_old_bytes_or_report_uncertainty() {
-        use crate::api::Effect;
         let fixture = Fixture::new();
         let path = fixture.0.join("result.md");
         fs::write(&path, b"old").unwrap();
