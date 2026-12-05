@@ -25,3 +25,20 @@ mod storage;
     reason = "CORE-004 owns the storage port; consumers arrive in CORE-007/009"
 )]
 mod ports;
+
+// Private search engine; runtime composition follows CORE-009.
+#[allow(
+    dead_code,
+    reason = "CORE-006 search foundation; consumers arrive in CORE-007/009"
+)]
+mod search;
+
+// Worker-side coordination; runtime owns composition and admission.
+#[allow(
+    dead_code,
+    reason = "CORE-007 services are composed by the CORE-009 runtime"
+)]
+mod services;
+
+#[cfg(test)]
+mod lifecycle_tests;

@@ -5,17 +5,18 @@
 //! publication; ordinary rename is not external CAS.
 
 use super::{
-    atomic::{FileStamp, inspect},
+    atomic::{FileStamp, WriteExpectation, WriteStage, atomic_write, inspect},
     failure,
     paths::{Dir, Identity, Name, normalized_absolute},
 };
 use crate::{
-    api::{CoreError, ErrorCode, Revision},
-    ports::storage::{ExistingDestination, ExportObservation},
+    api::{CoreError, ErrorCode, ExportDurability, ExportReceipt, Revision},
+    ports::storage::{ExistingDestination, ExportAuthorization, ExportObservation},
 };
 use rustix::fs::FileType;
 use std::{
     collections::BTreeSet,
+    io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
@@ -121,6 +122,43 @@ pub(crate) fn inspect_direct(
     })
 }
 
+/// Shared note/draft publication. NoReplace is atomic even if an external
+/// file appears after inspection. Confirmed overwrite is not external CAS.
+pub(crate) fn publish(
+    path: &Path,
+    protected: &[PathBuf],
+    authorization: &ExportAuthorization,
+    bytes: &[u8],
+    fault: impl FnMut(WriteStage) -> io::Result<()>,
+) -> Result<ExportReceipt, CoreError> {
+    let bytes_written = u64::try_from(bytes.len()).map_err(|_| failure(ErrorCode::InvalidInput))?;
+    let checked = inspect_direct(path, protected)?;
+    let expectation = match authorization {
+        ExportAuthorization::NoReplace => {
+            if checked.existing.is_some() {
+                return Err(failure(ErrorCode::NameCollision));
+            }
+            WriteExpectation::NoReplace
+        }
+        ExportAuthorization::Confirmed(observation) => {
+            if checked.observation() != *observation {
+                return Err(failure(ErrorCode::ConfirmationStale));
+            }
+            WriteExpectation::Replace(
+                checked
+                    .existing
+                    .ok_or_else(|| failure(ErrorCode::ConfirmationStale))?,
+            )
+        }
+    };
+    atomic_write(&checked.parent, &checked.name, bytes, expectation, fault)?;
+    Ok(ExportReceipt {
+        destination: checked.path,
+        bytes_written,
+        durability: ExportDurability::Durable,
+    })
+}
+
 impl ExportInspection {
     pub(crate) fn observation(&self) -> ExportObservation {
         ExportObservation {
@@ -215,5 +253,46 @@ mod tests {
         assert!(inspect_direct(&external.join("alias"), std::slice::from_ref(&state)).is_err());
         assert!(inspect_direct(&external.join("output"), &[fixture.0.join("alias")]).is_err());
         assert_eq!(fs::read(state.join("private")).unwrap(), b"keep");
+    }
+    #[test]
+    fn publication_faults_preserve_old_bytes_or_report_uncertainty() {
+        use crate::api::Effect;
+        let fixture = Fixture::new();
+        let path = fixture.0.join("result.md");
+        fs::write(&path, b"old").unwrap();
+        let prior = inspect_direct(&path, &[]).unwrap().observation();
+        let result = publish(
+            &path,
+            &[],
+            &ExportAuthorization::Confirmed(prior),
+            b"new",
+            |stage| {
+                if stage == WriteStage::BeforeRename {
+                    Err(io::Error::other("synthetic prepublication fault"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(matches!(result, Err(error) if error.effect == Effect::NoChange));
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        let prior = inspect_direct(&path, &[]).unwrap().observation();
+        let result = publish(
+            &path,
+            &[],
+            &ExportAuthorization::Confirmed(prior),
+            b"new",
+            |stage| {
+                if stage == WriteStage::BeforeDirectorySync {
+                    Err(io::Error::other("synthetic postpublication fault"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(
+            matches!(result, Err(error) if error.code == ErrorCode::OutcomeUncertain && error.effect == Effect::Unknown)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 }

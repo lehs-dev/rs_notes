@@ -4,12 +4,14 @@
 //! Destructive plans/cleanup and runtime admission are downstream tasks.
 
 use crate::api::{
-    AppSettings, CoreError, DraftSnapshot, FolderId, FolderInfo, LibraryAccess, LibraryId,
-    LibraryIssue, NoteId, NoteLocation, NoteVersion, OpenMode, RecoveryDraft, RecoveryId,
-    RecoveryKey, RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote,
+    AppSettings, CoreError, DraftSnapshot, ExportReceipt, FolderId, FolderInfo, FolderName,
+    FolderVersion, LibraryAccess, LibraryId, LibraryIssue, NoteId, NoteLocation, NoteVersion,
+    OpenMode, RecoveryDraft, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, Revision,
+    Timestamp, VersionedNote,
 };
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub(crate) struct NoteHeader {
     pub(crate) id: NoteId,
     pub(crate) location: NoteLocation,
@@ -20,8 +22,10 @@ pub(crate) struct NoteHeader {
     pub(crate) tags: Vec<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct LibraryScan {
     pub(crate) id: LibraryId,
+    pub(crate) root_fingerprint: Revision,
     pub(crate) default_folder_id: FolderId,
     pub(crate) access: LibraryAccess,
     pub(crate) folders: Vec<FolderInfo>,
@@ -42,6 +46,13 @@ pub(crate) struct ExportObservation {
     pub(crate) existing: Option<ExistingDestination>,
 }
 
+/// Runtime validates/consumes its one-use token before producing this
+/// private authorization. Storage independently rechecks the observation.
+pub(crate) enum ExportAuthorization {
+    NoReplace,
+    Confirmed(ExportObservation),
+}
+
 pub(crate) trait StoragePort {
     fn open(
         &mut self,
@@ -56,6 +67,34 @@ pub(crate) trait StoragePort {
         id: NoteId,
         expected: Option<&NoteVersion>,
     ) -> Result<VersionedNote, CoreError>;
+    /// Return committed active notes from a single checked catalog.
+    fn committed_notes(&mut self) -> Result<Vec<VersionedNote>, CoreError>;
+    fn create_note(
+        &mut self,
+        folder: FolderId,
+        id: NoteId,
+        body: &str,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError>;
+    fn create_folder(
+        &mut self,
+        parent: Option<FolderId>,
+        id: FolderId,
+        name: FolderName,
+        now: Timestamp,
+    ) -> Result<FolderInfo, CoreError>;
+    fn rename_folder(
+        &mut self,
+        id: FolderId,
+        expected: &FolderVersion,
+        name: FolderName,
+    ) -> Result<FolderInfo, CoreError>;
+    fn move_folder(
+        &mut self,
+        id: FolderId,
+        expected: &FolderVersion,
+        parent: Option<FolderId>,
+    ) -> Result<FolderInfo, CoreError>;
     fn write_body(
         &mut self,
         id: NoteId,
@@ -88,5 +127,27 @@ pub(crate) trait StoragePort {
         key: RecoveryKey,
         expected: &RecoveryVersion,
     ) -> Result<RecoveryDraft, CoreError>;
+    fn import_note(
+        &mut self,
+        source: &Path,
+        folder: FolderId,
+        id: NoteId,
+        preserve_tags: bool,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError>;
     fn inspect_export(&self, path: &Path) -> Result<ExportObservation, CoreError>;
+    fn export_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        destination: &Path,
+        include_metadata: bool,
+        authorization: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError>;
+    fn export_body(
+        &self,
+        body: &str,
+        destination: &Path,
+        authorization: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError>;
 }
