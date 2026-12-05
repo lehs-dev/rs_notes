@@ -60,6 +60,7 @@ struct Shell {
     recover: gtk::Button,
     copy: gtk::Button,
     export: gtk::Button,
+    discard_ram: gtk::Button,
     recovery_view: RecoveryView,
     recovery_entries: Vec<RecoverySummary>,
     selected_recovery: Option<RecoveryDraft>,
@@ -159,7 +160,7 @@ impl Shell {
         let Some(draft) = &self.draft else {
             return;
         };
-        if draft.has_flights() || self.preedit.get() {
+        if draft.has_flights() || self.preedit.get() || self.transition.is_some() || self.transition_id.is_some() {
             self.tell(&tr(
                 "Wait for outstanding writes or IME composition before discarding.",
             ));
@@ -412,11 +413,17 @@ impl Shell {
         );
     }
 
+    fn can_discard_snapshot(&self, summary: &RecoverySummary) -> bool {
+        self.can(Capability::DiscardRecoveryDraft)
+            && self.draft.as_ref().is_none_or(|draft| draft.session() != summary.key.session_id)
+    }
+
     fn confirm_discard_snapshot(&self) {
         let Some(draft) = &self.selected_recovery else {
             return;
         };
-        if !self.can(Capability::DiscardRecoveryDraft) {
+        if !self.can_discard_snapshot(&draft.summary) {
+            self.recovery_view.tell(&tr("Close the active editing session before discarding its recovery stream."));
             return;
         }
         let summary = draft.summary.clone();
@@ -429,7 +436,7 @@ impl Shell {
             move || {
                 if let Some(shell) = weak.upgrade() {
                     let mut shell = shell.borrow_mut();
-                    if shell.can(Capability::DiscardRecoveryDraft) {
+                    if shell.can_discard_snapshot(&summary) {
                         shell.submit(
                             RequestScope::App,
                             Command::DiscardRecoveryDraft {
@@ -548,7 +555,7 @@ impl Shell {
         );
         self.recovery_view
             .discard
-            .set_sensitive(selected.is_some() && self.can(Capability::DiscardRecoveryDraft));
+            .set_sensitive(selected.is_some_and(|draft| self.can_discard_snapshot(&draft.summary)));
         self.recovery_view.save_new.set_sensitive(
             selected.is_some() && self.writable() && self.can(Capability::CreateNote),
         );
@@ -731,7 +738,8 @@ impl Shell {
                                 }
                             }
                             notes_core::api::EventKind::RecoveryRequired { .. } => {
-                                self.tell(&tr("Storage recovery required; do not retry blindly."))
+                                if let Some(library) = &mut self.library { library.access = LibraryAccess::RecoveryRequired; }
+                                self.tell(&tr("Storage recovery required; do not retry blindly."));
                             }
                             _ => {}
                         }
@@ -789,9 +797,9 @@ impl Shell {
             .set_sensitive(idle && self.writable() && self.can(Capability::CreateNote));
         self.save_now
             .set_sensitive(self.draft.is_some() && self.can(Capability::SaveBody));
-        self.recover
-            .set_sensitive(self.can(Capability::ListRecoveryDrafts));
+        self.recover.set_sensitive(self.can(Capability::ListRecoveryDrafts) || self.selected_recovery.is_some());
         self.copy.set_sensitive(self.draft.is_some());
+        self.discard_ram.set_sensitive(idle && !self.preedit.get() && self.draft.as_ref().is_some_and(|draft| !draft.has_flights()));
         self.export.set_sensitive(
             self.draft.is_some()
                 && self.can(Capability::ExportDraft)
@@ -1092,6 +1100,7 @@ pub(crate) fn present(app: &adw::Application) {
             recover: recover.clone(),
             copy: copy.clone(),
             export: export.clone(),
+            discard_ram: discard_ram.clone(),
             recovery_view,
             recovery_entries: Vec::new(),
             selected_recovery: None,
@@ -1137,6 +1146,10 @@ pub(crate) fn present(app: &adw::Application) {
     save_now.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
             let mut shell = shell.borrow_mut();
+            if shell.preedit.get() {
+                shell.tell(&tr("Finish or cancel IME composition before leaving."));
+                return;
+            }
             if let Some(draft) = &mut shell.draft {
                 draft.retry();
             }

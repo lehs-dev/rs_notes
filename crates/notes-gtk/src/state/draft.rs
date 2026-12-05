@@ -151,6 +151,10 @@ impl Draft {
         self.editor.snapshot().body
     }
 
+    pub(crate) fn session(&self) -> EditorSessionId {
+        self.session
+    }
+
     pub(crate) fn note(&self) -> NoteId {
         self.note
     }

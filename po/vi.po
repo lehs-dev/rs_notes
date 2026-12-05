@@ -1,0 +1,115 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: RS Notes 0.1.0\n"
+"Language: vi\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Open library"
+msgstr "Mở thư viện"
+
+msgid "Create library"
+msgstr "Tạo thư viện"
+
+msgid "New note"
+msgstr "Ghi chú mới"
+
+msgid "Save / retry"
+msgstr "Lưu / thử lại"
+
+msgid "Recovery"
+msgstr "Khôi phục"
+
+msgid "Recovery Center"
+msgstr "Trung tâm khôi phục"
+
+msgid "Copy draft"
+msgstr "Sao chép bản nháp"
+
+msgid "Export draft…"
+msgstr "Xuất bản nháp…"
+
+msgid "Discard RAM draft…"
+msgstr "Bỏ bản nháp trong bộ nhớ…"
+
+msgid "Quit"
+msgstr "Thoát"
+
+msgid "Saved"
+msgstr "Đã lưu"
+
+msgid "Unsaved"
+msgstr "Chưa lưu"
+
+msgid "Saving…"
+msgstr "Đang lưu…"
+
+msgid "No note selected"
+msgstr "Chưa chọn ghi chú"
+
+msgid "Untitled"
+msgstr "Không tiêu đề"
+
+msgid "Recovered draft — explicit Save required"
+msgstr "Bản nháp khôi phục — cần chủ động lưu"
+
+msgid "Conflict — draft retained"
+msgstr "Xung đột — bản nháp vẫn được giữ"
+
+msgid "Outcome uncertain — reconcile before retry"
+msgstr "Chưa rõ kết quả — đối chiếu trước khi thử lại"
+
+msgid "Recovery pending"
+msgstr "Đang chờ tạo bản khôi phục"
+
+msgid "Recovery available for latest committed draft"
+msgstr "Có bản khôi phục cho bản nháp đã nhập mới nhất"
+
+msgid "Recovery failed — draft retained in memory"
+msgstr "Khôi phục thất bại — bản nháp vẫn trong bộ nhớ"
+
+msgid "Recovery snapshots"
+msgstr "Bản khôi phục"
+
+msgid "Copy"
+msgstr "Sao chép"
+
+msgid "Export…"
+msgstr "Xuất…"
+
+msgid "Discard snapshot…"
+msgstr "Xóa bản khôi phục…"
+
+msgid "Save as new note"
+msgstr "Lưu thành ghi chú mới"
+
+msgid "Open as unsaved draft"
+msgstr "Mở dưới dạng bản nháp chưa lưu"
+
+msgid "Cancel"
+msgstr "Hủy"
+
+msgid "Discard"
+msgstr "Xóa"
+
+msgid "Replace"
+msgstr "Thay thế"
+
+msgid "Choose a library directory"
+msgstr "Chọn thư mục thư viện"
+
+msgid "Search index degraded"
+msgstr "Chỉ mục tìm kiếm suy giảm"
+
+msgid "Worker failed — copy draft"
+msgstr "Worker gặp lỗi — hãy sao chép bản nháp"
+
+msgid "Finish or cancel IME composition before leaving."
+msgstr "Hãy hoàn tất hoặc hủy nội dung đang nhập bằng bộ gõ trước khi rời đi."
+
+msgid "Core unavailable; your draft is retained."
+msgstr "Core không khả dụng; bản nháp vẫn được giữ."
+
+msgid "Close the active editing session before discarding its recovery stream."
+msgstr "Hãy đóng phiên chỉnh sửa đang hoạt động trước khi xóa bản khôi phục của phiên đó."
