@@ -7,14 +7,19 @@ use super::query::{compile_match, normalize};
 use crate::{
     api::{
         CatalogGeneration, CoreError, Effect, ErrorCode, FolderId, IndexStatus, ListScope, NoteId,
-        NoteLocation, NoteVersion, ProjectionGeneration, RecoveryHint, SearchHit, SearchQuery,
-        Revision, SearchResults, Timestamp, VersionedNote,
+        NoteLocation, NoteVersion, ProjectionGeneration, RecoveryHint, Revision, SearchHit,
+        SearchQuery, SearchResults, Timestamp, VersionedNote,
     },
     markdown,
-    ports::search::{IndexBinding, IndexCachePort, IndexChange, MAX_CACHE_IMAGE_BYTES, SearchIndexPort},
+    ports::search::{
+        IndexBinding, IndexCachePort, IndexChange, MAX_CACHE_IMAGE_BYTES, SearchIndexPort,
+    },
 };
 use rusqlite::{Connection, MAIN_DB, Transaction, params};
-use std::{collections::{BTreeMap, BTreeSet}, io::Cursor};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Cursor,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 const SCHEMA: &str = "
@@ -185,7 +190,9 @@ fn write_meta(
     binding: IndexBinding,
     digest: Revision,
 ) -> Result<(), CoreError> {
-    transaction.execute("DELETE FROM index_meta", []).map_err(sql_error)?;
+    transaction
+        .execute("DELETE FROM index_meta", [])
+        .map_err(sql_error)?;
     transaction
         .execute(
             "INSERT INTO index_meta VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -211,7 +218,9 @@ fn persist(
         if data.len() > MAX_CACHE_IMAGE_BYTES {
             return Err(unavailable());
         }
-        cache.publish(binding.library, &data).map_err(|_| unavailable())?;
+        cache
+            .publish(binding.library, &data)
+            .map_err(|_| unavailable())?;
     }
     Ok(())
 }
@@ -232,54 +241,64 @@ fn restore(
         .map_err(sql_error)?;
     db.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA trusted_schema = OFF;")
         .map_err(sql_error)?;
-    let check: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))
+    let check: String = db
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
         .map_err(sql_error)?;
     if check != "ok" {
         return Err(unavailable());
     }
-    let meta_count: i64 = db.query_row("SELECT COUNT(*) FROM index_meta", [], |row| row.get(0))
+    let meta_count: i64 = db
+        .query_row("SELECT COUNT(*) FROM index_meta", [], |row| row.get(0))
         .map_err(sql_error)?;
-    let valid: bool = db.query_row(
-        "SELECT schema_version = ?1 AND normalization = ?2 AND library_id = ?3
+    let valid: bool = db
+        .query_row(
+            "SELECT schema_version = ?1 AND normalization = ?2 AND library_id = ?3
                 AND root_fingerprint = ?4 AND catalog_digest = ?5 FROM index_meta",
-        params![
-            SCHEMA_VERSION,
-            NORMALIZATION,
-            binding.library.to_string(),
-            binding.root_fingerprint.as_bytes().as_slice(),
-            digest(&keys(rows)).as_bytes().as_slice(),
-        ],
-        |row| row.get(0),
-    ).map_err(sql_error)?;
+            params![
+                SCHEMA_VERSION,
+                NORMALIZATION,
+                binding.library.to_string(),
+                binding.root_fingerprint.as_bytes().as_slice(),
+                digest(&keys(rows)).as_bytes().as_slice(),
+            ],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
     if meta_count != 1 || !valid {
         return Err(unavailable());
     }
-    let count: i64 = db.query_row("SELECT COUNT(*) FROM note_index", [], |row| row.get(0))
+    let count: i64 = db
+        .query_row("SELECT COUNT(*) FROM note_index", [], |row| row.get(0))
         .map_err(sql_error)?;
-    let fts_count: i64 = db.query_row("SELECT COUNT(*) FROM note_fts", [], |row| row.get(0))
+    let fts_count: i64 = db
+        .query_row("SELECT COUNT(*) FROM note_fts", [], |row| row.get(0))
         .map_err(sql_error)?;
     if usize::try_from(count).ok() != Some(rows.len()) || count != fts_count {
         return Err(unavailable());
     }
     {
-        let mut check = db.prepare(
-            "SELECT n.folder_id, n.revision, n.title, n.preview, n.plain_body,
+        let mut check = db
+            .prepare(
+                "SELECT n.folder_id, n.revision, n.title, n.preview, n.plain_body,
                     f.title, f.body
              FROM note_index n JOIN note_fts f ON n.rowid = f.rowid
              WHERE n.note_id = ?1",
-        ).map_err(sql_error)?;
+            )
+            .map_err(sql_error)?;
         for expected in rows.values() {
-            let observed = check.query_row([expected.id.to_string()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, String>(6)?,
-                ))
-            }).map_err(sql_error)?;
+            let observed = check
+                .query_row([expected.id.to_string()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                    ))
+                })
+                .map_err(sql_error)?;
             if observed.0 != expected.folder.to_string()
                 || observed.1.as_slice() != expected.version.revision().as_bytes()
                 || observed.2 != expected.title
@@ -292,8 +311,11 @@ fn restore(
             }
         }
     }
-    db.execute("INSERT INTO note_fts(note_fts) VALUES ('integrity-check')", [])
-        .map_err(sql_error)?;
+    db.execute(
+        "INSERT INTO note_fts(note_fts) VALUES ('integrity-check')",
+        [],
+    )
+    .map_err(sql_error)?;
     Ok(db)
 }
 
@@ -312,7 +334,10 @@ pub(crate) struct FtsIndex {
 
 impl FtsIndex {
     pub(crate) fn with_cache(cache: Box<dyn IndexCachePort>) -> Self {
-        Self { index: None, cache: Some(cache) }
+        Self {
+            index: None,
+            cache: Some(cache),
+        }
     }
 
     fn rebuild_rows(
@@ -330,7 +355,12 @@ impl FtsIndex {
         write_meta(&transaction, binding, digest(&keys(&rows)))?;
         transaction.commit().map_err(sql_error)?;
         persist(self.cache.as_deref(), binding, &mut connection)?;
-        self.index = Some(Indexed { connection, binding, generation, rows });
+        self.index = Some(Indexed {
+            connection,
+            binding,
+            generation,
+            rows,
+        });
         Ok(())
     }
 }
@@ -350,7 +380,12 @@ impl SearchIndexPort for FtsIndex {
             && let Some(image) = cache.load(binding.library).map_err(|_| unavailable())?
             && let Ok(connection) = restore(image, binding, &rows)
         {
-            self.index = Some(Indexed { connection, binding, generation, rows });
+            self.index = Some(Indexed {
+                connection,
+                binding,
+                generation,
+                rows,
+            });
             return Ok(());
         }
         self.rebuild_rows(binding, generation, rows)
@@ -505,7 +540,7 @@ impl SearchIndexPort for FtsIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{LibraryId, NoteSnapshot, OperationId, QueryGeneration, Revision};
+    use crate::api::{NoteSnapshot, OperationId, QueryGeneration, Revision};
 
     fn binding() -> IndexBinding {
         IndexBinding {
@@ -591,7 +626,9 @@ mod tests {
         let other = note(2, active, "old");
         let mut index = FtsIndex::default();
         assert_eq!(index.status(first), IndexStatus::Unavailable);
-        index.rebuild(binding(), first, first, &[old, other.clone()]).unwrap();
+        index
+            .rebuild(binding(), first, first, &[old, other.clone()])
+            .unwrap();
         assert!(index.rebuild(binding(), first, next, &[]).is_err());
         assert_eq!(index.status(next), IndexStatus::Stale);
         assert!(index.query(next, &query("old")).is_err());
@@ -622,9 +659,9 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.0);
             }
         }
-        let parent = env::var_os("RS_NOTES_FS_TEST_ROOT")
-            .map_or_else(env::temp_dir, PathBuf::from);
-        let fixture = Fixture(parent.join(format!("rs-notes-fts-{}", OperationId::generate().unwrap())));
+        let parent = env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
+        let fixture =
+            Fixture(parent.join(format!("rs-notes-fts-{}", OperationId::generate().unwrap())));
         fs::create_dir(&fixture.0).unwrap();
         fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
         let cache_path = fixture.0.join("cache");
@@ -651,12 +688,31 @@ mod tests {
         assert_eq!(index.query(g, &query("dien")).unwrap().hits.len(), 1);
         fs::remove_file(&path).unwrap();
         index.activate(b, g, &notes).unwrap();
-        let copied = IndexBinding { root_fingerprint: Revision::of_bytes(b"fixture-root-b"), ..b };
-        assert!(restore(fs::read(&path).unwrap(), copied, &collect_rows(&notes).unwrap()).is_err());
+        let copied = IndexBinding {
+            root_fingerprint: Revision::of_bytes(b"fixture-root-b"),
+            ..b
+        };
+        assert!(
+            restore(
+                fs::read(&path).unwrap(),
+                copied,
+                &collect_rows(&notes).unwrap()
+            )
+            .is_err()
+        );
         index.activate(copied, g, &notes).unwrap();
-        assert!(restore(fs::read(&path).unwrap(), copied, &collect_rows(&notes).unwrap()).is_ok());
+        assert!(
+            restore(
+                fs::read(&path).unwrap(),
+                copied,
+                &collect_rows(&notes).unwrap()
+            )
+            .is_ok()
+        );
         assert_eq!(fs::read(&source).unwrap(), "# Điện thoại".as_bytes());
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
-
 }

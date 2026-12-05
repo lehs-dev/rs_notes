@@ -2,7 +2,8 @@
 //! Worker-only boundary for the derived search index.
 
 use crate::api::{
-    CatalogGeneration, CoreError, IndexStatus, LibraryId, NoteId, Revision, SearchQuery, SearchResults, VersionedNote,
+    CatalogGeneration, CoreError, IndexStatus, LibraryId, NoteId, Revision, SearchQuery,
+    SearchResults, VersionedNote,
 };
 
 /// Copied libraries sharing an ID must not reuse another root's index.

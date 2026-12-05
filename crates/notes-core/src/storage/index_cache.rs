@@ -100,9 +100,12 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let parent = env::var_os("RS_NOTES_FS_TEST_ROOT")
-                .map_or_else(env::temp_dir, PathBuf::from);
-            let path = parent.join(format!("rs-notes-cache-{}", OperationId::generate().unwrap()));
+            let parent =
+                env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
+            let path = parent.join(format!(
+                "rs-notes-cache-{}",
+                OperationId::generate().unwrap()
+            ));
             fs::create_dir(&path).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
             Self(path)
@@ -123,7 +126,10 @@ mod tests {
         assert!(cache.load(id).unwrap().is_none());
         cache.publish(id, b"corrupt").unwrap();
         let path = fixture.0.join(id.to_string()).join("index.sqlite3");
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         cache.publish(id, b"complete new image").unwrap();
         assert_eq!(cache.load(id).unwrap().unwrap(), b"complete new image");
         fs::remove_file(&path).unwrap();
