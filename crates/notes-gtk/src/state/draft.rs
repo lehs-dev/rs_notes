@@ -84,6 +84,9 @@ pub(crate) struct Draft {
     session: EditorSessionId,
     base: NoteVersion,
     editor: EditorSession,
+    // Cached immutable receipt metadata; the editor remains canonical.
+    current_generation: DraftGeneration,
+    current_mode: EditorMode,
     durable: DraftGeneration,
     schedule: Schedule,
     save: Option<SaveFlight>,
@@ -132,6 +135,8 @@ impl Draft {
             session: EditorSessionId::generate().map_err(|_| ErrorCode::InternalInvariant)?,
             base: note.version,
             editor,
+            current_generation: DraftGeneration::default(),
+            current_mode: EditorMode::Source,
             durable: DraftGeneration::default(),
             schedule: Schedule::default(),
             save: None,
@@ -163,7 +168,7 @@ impl Draft {
     }
 
     pub(crate) fn dirty(&self) -> bool {
-        self.editor.snapshot().generation != self.durable
+        self.current_generation != self.durable
     }
 
     pub(crate) fn ready_to_leave(&self) -> bool {
@@ -234,7 +239,7 @@ impl Draft {
         if !self.dirty() {
             return RecoveryStatus::NotNeeded;
         }
-        if self.coverage == Some(self.editor.snapshot().generation) {
+        if self.coverage == Some(self.current_generation) {
             return RecoveryStatus::Available;
         }
         if self.recovery.is_some() {
@@ -288,6 +293,8 @@ impl Draft {
                 },
             })
             .map_err(|error| error.code)?;
+        self.current_generation = receipt.snapshot.generation;
+        self.current_mode = receipt.snapshot.mode;
         if receipt.changed {
             self.schedule.edit(now);
             // A fresh edit may schedule recovery again; never automatically
@@ -298,7 +305,14 @@ impl Draft {
     }
 
     pub(crate) fn editor_snapshot(&self) -> EditorSnapshot {
-        self.editor.snapshot()
+        let snapshot = self.editor.snapshot();
+        debug_assert_eq!(self.current_generation, snapshot.generation);
+        debug_assert_eq!(self.current_mode, snapshot.mode);
+        snapshot
+    }
+
+    pub(crate) fn mode(&self) -> EditorMode {
+        self.current_mode
     }
 
     pub(crate) fn edit_operation(
@@ -324,6 +338,8 @@ impl Draft {
                 operation,
             })
             .map_err(|error| error.code)?;
+        self.current_generation = receipt.snapshot.generation;
+        self.current_mode = receipt.snapshot.mode;
         if receipt.changed {
             self.schedule.edit(now);
             self.recovery_error = None;
@@ -343,7 +359,9 @@ impl Draft {
         self.editor
             .set_selection(selection)
             .map_err(|error| error.code)?;
-        self.editor.set_mode(mode).map_err(|error| error.code)?;
+        let receipt = self.editor.set_mode(mode).map_err(|error| error.code)?;
+        self.current_generation = receipt.snapshot.generation;
+        self.current_mode = receipt.snapshot.mode;
         Ok(())
     }
 
@@ -354,6 +372,8 @@ impl Draft {
             self.editor.undo()
         }
         .map_err(|error| error.code)?;
+        self.current_generation = receipt.snapshot.generation;
+        self.current_mode = receipt.snapshot.mode;
         if receipt.changed {
             self.schedule.edit(now);
             self.recovery_error = None;
@@ -404,11 +424,10 @@ impl Draft {
         if self.worker_failed || !self.dirty() {
             return;
         }
-        let snapshot = self.editor.snapshot();
         let scope = self.scope();
         if self.recovery.is_none()
             && self.recovery_error.is_none()
-            && self.coverage != Some(snapshot.generation)
+            && self.coverage != Some(self.current_generation)
             && self.schedule.recovery_due(now, force)
         {
             let draft = self.live_snapshot();
@@ -436,6 +455,7 @@ impl Draft {
             && self.save_error.is_none()
             && self.schedule.save_due(now, force)
         {
+            let snapshot = self.editor_snapshot();
             let request = SaveBodyRequest {
                 id: self.note,
                 expected: self.base.clone(),
@@ -529,7 +549,7 @@ impl Draft {
                         self.coverage = Some(*generation);
                     }
                     self.recovery_error = None;
-                    if self.editor.snapshot().generation == *generation {
+                    if self.current_generation == *generation {
                         self.schedule.uncovered = None;
                     }
                 }

@@ -428,7 +428,7 @@ impl Shell {
         }
         let (anchor, focus) = self.offsets();
         if let Some(draft) = &mut self.draft {
-            let mode = if draft.editor_snapshot().mode == EditorMode::Source {
+            let mode = if draft.mode() == EditorMode::Source {
                 EditorMode::Rich
             } else {
                 EditorMode::Source
@@ -1051,7 +1051,7 @@ impl Shell {
         let rich = self
             .draft
             .as_ref()
-            .is_some_and(|draft| draft.editor_snapshot().mode == EditorMode::Rich);
+            .is_some_and(|draft| draft.mode() == EditorMode::Rich);
         self.mode_button
             .set_label(&tr(if rich { "Source mode" } else { "Rich mode" }));
         self.mode_button
