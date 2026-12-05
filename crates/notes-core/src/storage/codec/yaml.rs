@@ -3,7 +3,11 @@
 use super::{MAX_METADATA_BYTES, invalid};
 use crate::error::CoreError;
 use std::collections::BTreeMap;
-use yaml_rust2::{Yaml, parser::{Event, Parser}, scanner::TScalarStyle};
+use yaml_rust2::{
+    Yaml,
+    parser::{Event, Parser},
+    scanner::TScalarStyle,
+};
 
 const MAX_DEPTH: usize = 32;
 const MAX_EVENTS: usize = 32_768;
@@ -93,7 +97,8 @@ fn scalar(raw: String, style: TScalarStyle) -> Result<Value, CoreError> {
             // Refuse integer-looking overflow instead of changing its type.
             let digits = raw.trim_start_matches(['+', '-']);
             if (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-                || digits.starts_with("0x") || digits.starts_with("0o")
+                || digits.starts_with("0x")
+                || digits.starts_with("0o")
             {
                 Err(invalid())
             } else {
@@ -111,7 +116,10 @@ pub(super) fn parse(text: &str) -> Result<Mapping, CoreError> {
     if text.len() > MAX_METADATA_BYTES {
         return Err(invalid());
     }
-    let mut reader = Reader { parser: Parser::new(text.chars()), count: 0 };
+    let mut reader = Reader {
+        parser: Parser::new(text.chars()),
+        count: 0,
+    };
     if reader.next()? != Event::StreamStart || reader.next()? != Event::DocumentStart {
         return Err(invalid());
     }
@@ -135,7 +143,9 @@ fn quote(text: &str, out: &mut String) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            ch if ch.is_control() || matches!(ch, '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{feff}') => {
+            ch if ch.is_control()
+                || matches!(ch, '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{feff}') =>
+            {
                 // String formatting cannot fail.
                 let _ = write!(out, "\\u{:04X}", u32::from(ch));
             }
@@ -154,7 +164,9 @@ fn emit(value: &Value, out: &mut String) {
         Value::Sequence(values) => {
             out.push('[');
             for (index, value) in values.iter().enumerate() {
-                if index > 0 { out.push_str(", "); }
+                if index > 0 {
+                    out.push_str(", ");
+                }
                 emit(value, out);
             }
             out.push(']');
@@ -162,7 +174,9 @@ fn emit(value: &Value, out: &mut String) {
         Value::Mapping(values) => {
             out.push('{');
             for (index, (key, value)) in values.iter().enumerate() {
-                if index > 0 { out.push_str(", "); }
+                if index > 0 {
+                    out.push_str(", ");
+                }
                 quote(key, out);
                 out.push_str(": ");
                 emit(value, out);

@@ -29,20 +29,6 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
           rustc --version
           cargo --version
-      - name: Extract candidate CORE-004 lock and rustfmt output (draft only)
-        run: |
-          cargo +1.100.1 metadata --format-version 1 > "$RUNNER_TEMP/core004-metadata.json"
-          cargo fmt --all
-          python3 - <<'PY'
-          import pathlib
-          paths = [pathlib.Path("Cargo.lock"), pathlib.Path("crates/notes-core/src/storage/mod.rs")]
-          paths += sorted(pathlib.Path("crates/notes-core/src/storage/codec").rglob("*.rs"))
-          for path in paths:
-              print("CORE004_FILE_BEGIN", path)
-              print(path.read_text(), end="")
-              print("CORE004_FILE_END", path)
-          PY
-          git diff --exit-code -- Cargo.lock crates/notes-core
       - run: cargo fmt --all -- --check
 
   headless-core:

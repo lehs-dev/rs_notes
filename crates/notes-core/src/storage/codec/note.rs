@@ -22,7 +22,9 @@ pub(crate) struct NoteDocument {
 }
 
 fn delimiter(line: &str) -> bool {
-    line.strip_suffix('\n').and_then(|line| Some(line.strip_suffix('\r').unwrap_or(line))) == Some("---")
+    line.strip_suffix('\n')
+        .and_then(|line| Some(line.strip_suffix('\r').unwrap_or(line)))
+        == Some("---")
 }
 
 fn split(text: &str) -> Result<(&str, &str), CoreError> {
@@ -50,27 +52,48 @@ impl NoteDocument {
         let (metadata, body) = split(utf8(bytes)?)?;
         let metadata = yaml::parse(metadata)?;
         schema(yaml::integer(&metadata, "schema_version"))?;
-        let id = yaml::string(&metadata, "id")?.parse::<NoteId>().map_err(|_| invalid())?;
+        let id = yaml::string(&metadata, "id")?
+            .parse::<NoteId>()
+            .map_err(|_| invalid())?;
         if id != expected {
             return Err(failure(ErrorCode::WrongLocation));
         }
-        let created_at = yaml::string(&metadata, "created_at")?.parse::<Timestamp>().map_err(|_| invalid())?;
-        let updated_at = yaml::string(&metadata, "updated_at")?.parse::<Timestamp>().map_err(|_| invalid())?;
+        let created_at = yaml::string(&metadata, "created_at")?
+            .parse::<Timestamp>()
+            .map_err(|_| invalid())?;
+        let updated_at = yaml::string(&metadata, "updated_at")?
+            .parse::<Timestamp>()
+            .map_err(|_| invalid())?;
         let pinned = match metadata.get("pinned") {
             Some(Value::Boolean(value)) => *value,
             _ => return Err(invalid()),
         };
-        let Some(Value::Sequence(values)) = metadata.get("tags") else { return Err(invalid()); };
-        let tags = values.iter().map(|value| {
-            if let Value::String(value) = value {
-                if !value.is_empty() && !value.chars().any(char::is_control) {
-                    return Ok(value.clone());
+        let Some(Value::Sequence(values)) = metadata.get("tags") else {
+            return Err(invalid());
+        };
+        let tags = values
+            .iter()
+            .map(|value| {
+                if let Value::String(value) = value {
+                    if !value.is_empty() && !value.chars().any(char::is_control) {
+                        return Ok(value.clone());
+                    }
                 }
-            }
-            Err(invalid())
-        }).collect::<Result<Vec<_>, _>>()?;
+                Err(invalid())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         validate_body(body)?;
-        Ok(Self { original: bytes.to_vec(), metadata, id, created_at, updated_at, pinned, tags, body: body.to_owned(), revision: Revision::of_bytes(bytes) })
+        Ok(Self {
+            original: bytes.to_vec(),
+            metadata,
+            id,
+            created_at,
+            updated_at,
+            pinned,
+            tags,
+            body: body.to_owned(),
+            revision: Revision::of_bytes(bytes),
+        })
     }
 
     pub(crate) fn original(&self) -> &[u8] {
@@ -108,7 +131,10 @@ impl NoteDocument {
             return Self::parse(&self.original, self.id);
         }
         let mut metadata = self.metadata.clone();
-        metadata.insert("updated_at".into(), Value::String(now.nondecreasing(self.updated_at).to_rfc3339()));
+        metadata.insert(
+            "updated_at".into(),
+            Value::String(now.nondecreasing(self.updated_at).to_rfc3339()),
+        );
         Self::rewrite(metadata, self.id, body)
     }
 

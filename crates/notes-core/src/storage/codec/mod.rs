@@ -6,8 +6,8 @@ pub(crate) mod manifests;
 pub(crate) mod note;
 mod yaml;
 
-use crate::error::{CoreError, ErrorCode};
 use super::failure;
+use crate::error::{CoreError, ErrorCode};
 
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
 
