@@ -309,17 +309,29 @@ impl EditorSession {
             }
             if enabled {
                 self.disabled_marks.retain(|value| *value != mark);
-                if !self.marks.contains(&mark) { self.marks.push(mark); }
+                if !self.marks.contains(&mark) {
+                    self.marks.push(mark);
+                }
             } else {
                 self.marks.retain(|value| *value != mark);
-                if !self.disabled_marks.contains(&mark) { self.disabled_marks.push(mark); }
+                if !self.disabled_marks.contains(&mark) {
+                    self.disabled_marks.push(mark);
+                }
             }
             self.selection = request.selection;
             return Ok(self.receipt(false, None));
         }
         let same_selection = request.selection == self.selection;
-        let marks = if same_selection { self.marks.as_slice() } else { &[] };
-        let disabled = if same_selection { self.disabled_marks.as_slice() } else { &[] };
+        let marks = if same_selection {
+            self.marks.as_slice()
+        } else {
+            &[]
+        };
+        let disabled = if same_selection {
+            self.disabled_marks.as_slice()
+        } else {
+            &[]
+        };
         let patch = match &self.projection {
             Some(projection) => super::patch::patch_with_typing_marks(
                 &self.body,
@@ -394,10 +406,15 @@ impl EditorSession {
                 projection_generation: Some(next_projection),
                 ..request.selection
             };
-        } else if let Some(caret) = patch.projected_caret && self.mode == EditorMode::Rich {
+        } else if let Some(caret) = patch.projected_caret
+            && self.mode == EditorMode::Rich
+        {
             self.selection = Selection {
-                anchor: caret, focus: caret, coordinate_space: CoordinateSpace::Projected,
-                projection_generation: Some(next_projection), draft_generation: next_generation,
+                anchor: caret,
+                focus: caret,
+                coordinate_space: CoordinateSpace::Projected,
+                projection_generation: Some(next_projection),
+                draft_generation: next_generation,
             };
         } else {
             self.select_source_offsets(patch.caret(), patch.caret());
@@ -449,7 +466,11 @@ impl EditorSession {
         };
         self.reason = fallback.then_some(EditorNotice::SourceOnly);
         self.marks = if fallback { Vec::new() } else { entry.marks };
-        self.disabled_marks = if fallback { Vec::new() } else { entry.disabled_marks };
+        self.disabled_marks = if fallback {
+            Vec::new()
+        } else {
+            entry.disabled_marks
+        };
         self.select_source_offsets(entry.source_anchor, entry.source_focus);
         Ok(self.receipt(true, self.reason))
     }

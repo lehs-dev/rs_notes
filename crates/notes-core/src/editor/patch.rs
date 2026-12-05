@@ -984,40 +984,89 @@ pub(super) fn patch_with_typing_marks(
     disabled: &[Mark],
 ) -> Result<Patch, ErrorCode> {
     let initial = rich_patch(body, projection, selection, operation, marks)?;
-    let EditOperation::InsertText { text } = operation else { return Ok(initial); };
-    if disabled.is_empty() || text.is_empty() { return Ok(initial); }
+    let EditOperation::InsertText { text } = operation else {
+        return Ok(initial);
+    };
+    if disabled.is_empty() || text.is_empty() {
+        return Ok(initial);
+    }
     let mut candidate = initial.candidate(body)?;
     let mut parsed = crate::markdown::parse(&candidate, projection.generation)
-        .ok().and_then(|value| value.projection).ok_or(ErrorCode::UnsupportedEdit)?;
+        .ok()
+        .and_then(|value| value.projection)
+        .ok_or(ErrorCode::UnsupportedEdit)?;
     verify(body, projection, &candidate, &parsed, &initial)?;
-    let inserted = ByteRange { start: selection.start, end: selection.start.checked_add(text.len()).ok_or(ErrorCode::InvalidSelection)? };
-    if !inserted.is_valid_for(&parsed.visible_text) { return Err(ErrorCode::UnsupportedEdit); }
+    let inserted = ByteRange {
+        start: selection.start,
+        end: selection
+            .start
+            .checked_add(text.len())
+            .ok_or(ErrorCode::InvalidSelection)?,
+    };
+    if !inserted.is_valid_for(&parsed.visible_text) {
+        return Err(ErrorCode::UnsupportedEdit);
+    }
     for &mark in disabled {
-        let edit = EditOperation::SetInlineMark { mark, enabled: false };
+        let edit = EditOperation::SetInlineMark {
+            mark,
+            enabled: false,
+        };
         let step = rich_patch(&candidate, &parsed, inserted, &edit, &[])?;
         let updated = step.candidate(&candidate)?;
-        if updated == candidate { continue; }
+        if updated == candidate {
+            continue;
+        }
         let next = crate::markdown::parse(&updated, projection.generation)
-            .ok().and_then(|value| value.projection).ok_or(ErrorCode::UnsupportedEdit)?;
+            .ok()
+            .and_then(|value| value.projection)
+            .ok_or(ErrorCode::UnsupportedEdit)?;
         verify(&candidate, &parsed, &updated, &next, &step)?;
         candidate = updated;
         parsed = next;
     }
     // Refuse success if any requested disabled mark still owns new text.
     for entry in &parsed.mapping {
-        let part = ByteRange { start: inserted.start.max(entry.visible.start), end: inserted.end.min(entry.visible.end) };
-        if part.start >= part.end || parsed.visible_text[part.start..part.end].trim().is_empty() { continue; }
+        let part = ByteRange {
+            start: inserted.start.max(entry.visible.start),
+            end: inserted.end.min(entry.visible.end),
+        };
+        if part.start >= part.end || parsed.visible_text[part.start..part.end].trim().is_empty() {
+            continue;
+        }
         let raw = to_source(&candidate, &parsed, part)?;
-        if disabled.iter().any(|mark| enclosing(&parsed, raw, mark_kind(*mark)).is_some()) {
+        if disabled
+            .iter()
+            .any(|mark| enclosing(&parsed, raw, mark_kind(*mark)).is_some())
+        {
             return Err(ErrorCode::UnsupportedEdit);
         }
     }
-    if candidate == initial.candidate(body)? { return Ok(initial); }
-    let mut start = body.bytes().zip(candidate.bytes()).take_while(|(a,b)| a == b).count();
-    while !body.is_char_boundary(start) || !candidate.is_char_boundary(start) { start -= 1; }
-    let mut suffix = body[start..].bytes().rev().zip(candidate[start..].bytes().rev()).take_while(|(a,b)| a == b).count();
-    while !body.is_char_boundary(body.len() - suffix) || !candidate.is_char_boundary(candidate.len() - suffix) { suffix -= 1; }
-    let range = ByteRange { start, end: body.len() - suffix };
+    if candidate == initial.candidate(body)? {
+        return Ok(initial);
+    }
+    let mut start = body
+        .bytes()
+        .zip(candidate.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !body.is_char_boundary(start) || !candidate.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut suffix = body[start..]
+        .bytes()
+        .rev()
+        .zip(candidate[start..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !body.is_char_boundary(body.len() - suffix)
+        || !candidate.is_char_boundary(candidate.len() - suffix)
+    {
+        suffix -= 1;
+    }
+    let range = ByteRange {
+        start,
+        end: body.len() - suffix,
+    };
     let mut result = Patch::new(range, candidate[start..candidate.len() - suffix].to_owned());
     result.expected_visible = initial.expected_visible;
     result.projected_caret = Some(inserted.end);

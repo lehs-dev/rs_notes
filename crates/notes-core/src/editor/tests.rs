@@ -745,10 +745,25 @@ fn mixed_format_cannot_change_protected_content() {
 #[test]
 fn disabling_caret_mark_changes_only_subsequent_input() {
     let mut session = rich("**hello**");
-    let receipt = ok(apply(&mut session, 5, 5, EditOperation::SetInlineMark { mark: Mark::Bold, enabled: false }));
+    let receipt = ok(apply(
+        &mut session,
+        5,
+        5,
+        EditOperation::SetInlineMark {
+            mark: Mark::Bold,
+            enabled: false,
+        },
+    ));
     assert!(!receipt.changed);
     assert_eq!(receipt.snapshot.body, "**hello**");
-    let receipt = ok(apply(&mut session, 5, 5, EditOperation::InsertText { text: "world".into() }));
+    let receipt = ok(apply(
+        &mut session,
+        5,
+        5,
+        EditOperation::InsertText {
+            text: "world".into(),
+        },
+    ));
     assert_eq!(receipt.snapshot.body, "**hello**world");
     assert_eq!(receipt.snapshot.selection.focus, 10);
     assert_eq!(ok(session.undo()).snapshot.body, "**hello**");
@@ -758,8 +773,21 @@ fn disabling_caret_mark_changes_only_subsequent_input() {
 #[test]
 fn typing_marks_do_not_leak_to_a_new_request_selection() {
     let mut session = rich("hello world");
-    ok(apply(&mut session, 0, 0, EditOperation::SetInlineMark { mark: Mark::Bold, enabled: true }));
-    let receipt = ok(apply(&mut session, 11, 11, EditOperation::InsertText { text: "!".into() }));
+    ok(apply(
+        &mut session,
+        0,
+        0,
+        EditOperation::SetInlineMark {
+            mark: Mark::Bold,
+            enabled: true,
+        },
+    ));
+    let receipt = ok(apply(
+        &mut session,
+        11,
+        11,
+        EditOperation::InsertText { text: "!".into() },
+    ));
     assert_eq!(receipt.snapshot.body, "hello world\\!");
     assert!(receipt.snapshot.typing_marks.is_empty());
 }
