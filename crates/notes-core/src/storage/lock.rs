@@ -21,7 +21,16 @@ impl StableLock {
     /// is persistent even after failure or release. A competing process
     /// opens the same inode and receives LibraryLocked, not force unlock.
     pub(crate) fn acquire(directory: &Dir) -> Result<Self, CoreError> {
-        let name = Name::new("lock")?;
+        Self::acquire_named(directory, "lock")
+    }
+
+    /// Fixed application-level lock, acquired before any library lock.
+    pub(crate) fn acquire_recovery(directory: &Dir) -> Result<Self, CoreError> {
+        Self::acquire_named(directory, "recovery.lock")
+    }
+
+    fn acquire_named(directory: &Dir, filename: &str) -> Result<Self, CoreError> {
+        let name = Name::new(filename)?;
         directory.revalidate()?;
         let fd = match directory.open_entry(
             &name,

@@ -10,6 +10,7 @@ pub(crate) mod catalog;
 pub(crate) mod codec;
 pub(crate) mod lock;
 pub(crate) mod paths;
+pub(crate) mod recovery;
 
 use crate::error::{CoreError, Effect, ErrorCode, RecoveryHint};
 use rustix::io::Errno;
