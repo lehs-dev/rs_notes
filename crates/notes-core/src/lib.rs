@@ -12,10 +12,10 @@ pub mod editor;
 // Internal shared parser; consumers arrive in CORE-010 and CORE-006/007.
 mod markdown;
 
-// CORE-003 primitives are private; catalog and journal consumers arrive in CORE-004.
+// Storage implementation remains private; command services/runtime are downstream.
 #[allow(
     dead_code,
-    reason = "CORE-003 owns the tested storage foundation; CORE-004 adds production consumers"
+    reason = "Private storage foundation; production services and runtime composition arrive in CORE-007/009"
 )]
 mod storage;
 

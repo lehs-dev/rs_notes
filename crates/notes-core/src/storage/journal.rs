@@ -295,6 +295,15 @@ impl LockedLibrary {
         self.lock.check()
     }
 
+    pub(crate) fn scan_committed(&mut self) -> Result<(), CoreError> {
+        self.lock.check()?;
+        let control = self.root.child(&Name::new(".rs-notes")?)?;
+        let journal = control.child(&Name::new("journal")?)?;
+        if load_record(&journal)?.is_some() { return Err(blocked()); }
+        self.catalog = Catalog::scan(&self.root)?;
+        self.lock.check()
+    }
+
     pub(crate) fn recover_pending(&mut self) -> Result<(), CoreError> {
         self.lock.check()?;
         let control = self.root.child(&Name::new(".rs-notes")?)?;

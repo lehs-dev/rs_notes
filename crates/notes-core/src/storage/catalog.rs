@@ -15,7 +15,7 @@ use super::{
 };
 use crate::api::{
     AffectedIdentity, CoreError, ErrorCode, ErrorContext, FolderId, FolderVersion, LibraryIssue,
-    NoteId, NoteLocation, NoteSnapshot, NoteVersion, Revision, VersionedNote,
+    NoteId, NoteLocation, NoteSnapshot, NoteVersion, Revision, Timestamp, VersionedNote,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +40,10 @@ pub(crate) struct NoteRecord {
     pub(crate) location: NoteLocation,
     pub(crate) version: NoteVersion,
     pub(crate) trash: Option<TrashManifest>,
+    pub(crate) created_at: Timestamp,
+    pub(crate) updated_at: Timestamp,
+    pub(crate) pinned: bool,
+    pub(crate) tags: Vec<String>,
 }
 
 impl NoteRecord {
@@ -272,6 +276,10 @@ impl Catalog {
                 location,
                 version,
                 trash,
+                created_at: document.created_at,
+                updated_at: document.updated_at,
+                pinned: document.pinned,
+                tags: document.tags,
             })
         })();
         match result {

@@ -8,11 +8,13 @@
 pub(crate) mod atomic;
 pub(crate) mod catalog;
 pub(crate) mod export_guard;
+pub(crate) mod filesystem;
 pub(crate) mod codec;
 pub(crate) mod journal;
 pub(crate) mod lock;
 pub(crate) mod paths;
 pub(crate) mod recovery;
+mod settings;
 
 use crate::error::{CoreError, Effect, ErrorCode, RecoveryHint};
 use rustix::io::Errno;
