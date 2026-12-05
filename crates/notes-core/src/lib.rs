@@ -42,3 +42,6 @@ mod services;
 
 #[cfg(test)]
 mod lifecycle_tests;
+
+#[allow(dead_code, reason = "CORE-009 runtime is being connected to worker admission and dispatch")]
+mod runtime;
