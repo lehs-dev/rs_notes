@@ -368,15 +368,36 @@ fn parser_limit_does_not_prevent_source_save_or_create() {
     let body = "x".repeat(4 * 1024 * 1024 + 1);
     let saved = service.save_body(save(&original, &body), now()).unwrap();
     assert!(saved.value.changed);
-    assert!(saved.warnings.iter().any(|warning| warning.code == WarningCode::RecoverableIssue));
-    assert!(saved.warnings.iter().any(|warning| warning.code == WarningCode::IndexDegraded));
-    let current = service.read_note(original.note.id, NoteLocationKind::Active).unwrap();
+    assert!(
+        saved
+            .warnings
+            .iter()
+            .any(|warning| warning.code == WarningCode::RecoverableIssue)
+    );
+    assert!(
+        saved
+            .warnings
+            .iter()
+            .any(|warning| warning.code == WarningCode::IndexDegraded)
+    );
+    let current = service
+        .read_note(original.note.id, NoteLocationKind::Active)
+        .unwrap();
     assert_eq!(current.note.body, body);
     assert_eq!(current.version, saved.value.version);
-    assert!(matches!(service.search(&query("x")), Err(error) if error.code == ErrorCode::IndexUnavailable));
+    assert!(
+        matches!(service.search(&query("x")), Err(error) if error.code == ErrorCode::IndexUnavailable)
+    );
     let created = service.create_note(folder, &body, now()).unwrap();
     assert_eq!(created.value.note.body, body);
-    assert_eq!(service.read_note(created.value.note.id, NoteLocationKind::Active).unwrap().note.body, body);
+    assert_eq!(
+        service
+            .read_note(created.value.note.id, NoteLocationKind::Active)
+            .unwrap()
+            .note
+            .body,
+        body
+    );
 }
 
 mod fake_storage {
@@ -465,9 +486,15 @@ mod fake_storage {
             Ok(view(&state.note))
         }
 
-        fn recover(&mut self) -> Result<LibraryScan, CoreError> { self.scan() }
+        fn recover(&mut self) -> Result<LibraryScan, CoreError> {
+            self.scan()
+        }
 
-        fn read_note(&mut self, id: NoteId, expected: Option<&NoteVersion>) -> Result<VersionedNote, CoreError> {
+        fn read_note(
+            &mut self,
+            id: NoteId,
+            expected: Option<&NoteVersion>,
+        ) -> Result<VersionedNote, CoreError> {
             let state = self.0.borrow();
             if state.fail_read {
                 return Err(failure(ErrorCode::IoFailure, Effect::NoChange));
@@ -486,44 +513,50 @@ mod fake_storage {
         }
 
         fn create_note(
-        &mut self,
-        _: FolderId,
-        _: NoteId,
-        _: &str,
-        _: Timestamp,
-    ) -> Result<VersionedNote, CoreError> {
+            &mut self,
+            _: FolderId,
+            _: NoteId,
+            _: &str,
+            _: Timestamp,
+        ) -> Result<VersionedNote, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
         fn create_folder(
-        &mut self,
-        _: Option<FolderId>,
-        _: FolderId,
-        _: FolderName,
-        _: Timestamp,
-    ) -> Result<FolderInfo, CoreError> {
+            &mut self,
+            _: Option<FolderId>,
+            _: FolderId,
+            _: FolderName,
+            _: Timestamp,
+        ) -> Result<FolderInfo, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
         fn rename_folder(
-        &mut self,
-        _: FolderId,
-        _: &FolderVersion,
-        _: FolderName,
-    ) -> Result<FolderInfo, CoreError> {
+            &mut self,
+            _: FolderId,
+            _: &FolderVersion,
+            _: FolderName,
+        ) -> Result<FolderInfo, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
         fn move_folder(
-        &mut self,
-        _: FolderId,
-        _: &FolderVersion,
-        _: Option<FolderId>,
-    ) -> Result<FolderInfo, CoreError> {
+            &mut self,
+            _: FolderId,
+            _: &FolderVersion,
+            _: Option<FolderId>,
+        ) -> Result<FolderInfo, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
-        fn write_body(&mut self, id: NoteId, expected: &NoteVersion, body: &str, _: Timestamp) -> Result<VersionedNote, CoreError> {
+        fn write_body(
+            &mut self,
+            id: NoteId,
+            expected: &NoteVersion,
+            body: &str,
+            _: Timestamp,
+        ) -> Result<VersionedNote, CoreError> {
             let mut state = self.0.borrow_mut();
             state.writes += 1;
             if id != state.note.note.id || *expected != state.note.version {
@@ -537,20 +570,20 @@ mod fake_storage {
         }
 
         fn set_pinned(
-        &mut self,
-        _: NoteId,
-        _: &NoteVersion,
-        _: bool,
-    ) -> Result<VersionedNote, CoreError> {
+            &mut self,
+            _: NoteId,
+            _: &NoteVersion,
+            _: bool,
+        ) -> Result<VersionedNote, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
         fn move_note(
-        &mut self,
-        _: NoteId,
-        _: &NoteVersion,
-        _: FolderId,
-    ) -> Result<VersionedNote, CoreError> {
+            &mut self,
+            _: NoteId,
+            _: &NoteVersion,
+            _: FolderId,
+        ) -> Result<VersionedNote, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
@@ -563,10 +596,10 @@ mod fake_storage {
         }
 
         fn save_recovery(
-        &self,
-        _: &DraftSnapshot,
-        _: RecoveryId,
-    ) -> Result<RecoverySummary, CoreError> {
+            &self,
+            _: &DraftSnapshot,
+            _: RecoveryId,
+        ) -> Result<RecoverySummary, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
@@ -575,21 +608,21 @@ mod fake_storage {
         }
 
         fn read_recovery(
-        &self,
-        _: RecoveryKey,
-        _: &RecoveryVersion,
-    ) -> Result<RecoveryDraft, CoreError> {
+            &self,
+            _: RecoveryKey,
+            _: &RecoveryVersion,
+        ) -> Result<RecoveryDraft, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
         fn import_note(
-        &mut self,
-        _: &Path,
-        _: FolderId,
-        _: NoteId,
-        _: bool,
-        _: Timestamp,
-    ) -> Result<VersionedNote, CoreError> {
+            &mut self,
+            _: &Path,
+            _: FolderId,
+            _: NoteId,
+            _: bool,
+            _: Timestamp,
+        ) -> Result<VersionedNote, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
@@ -598,22 +631,22 @@ mod fake_storage {
         }
 
         fn export_note(
-        &mut self,
-        _: NoteId,
-        _: &NoteVersion,
-        _: &Path,
-        _: bool,
-        _: &ExportAuthorization,
-    ) -> Result<ExportReceipt, CoreError> {
+            &mut self,
+            _: NoteId,
+            _: &NoteVersion,
+            _: &Path,
+            _: bool,
+            _: &ExportAuthorization,
+        ) -> Result<ExportReceipt, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
         fn export_body(
-        &self,
-        _: &str,
-        _: &Path,
-        _: &ExportAuthorization,
-    ) -> Result<ExportReceipt, CoreError> {
+            &self,
+            _: &str,
+            _: &Path,
+            _: &ExportAuthorization,
+        ) -> Result<ExportReceipt, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
     }
@@ -628,18 +661,29 @@ mod fake_storage {
             fail_scan: false,
             writes: 0,
         }));
-        let mut service = Lifecycle::new(Box::new(FakeStorage(state.clone())), Box::<FtsIndex>::default());
-        service.open(Path::new("/synthetic"), OpenMode::Existing, now()).unwrap();
+        let mut service = Lifecycle::new(
+            Box::new(FakeStorage(state.clone())),
+            Box::<FtsIndex>::default(),
+        );
+        service
+            .open(Path::new("/synthetic"), OpenMode::Existing, now())
+            .unwrap();
         let generation = service.generation();
         state.borrow_mut().fail_read = true;
-        assert!(matches!(service.read_note(original.note.id, NoteLocationKind::Active), Err(error) if error.code == ErrorCode::IoFailure));
+        assert!(
+            matches!(service.read_note(original.note.id, NoteLocationKind::Active), Err(error) if error.code == ErrorCode::IoFailure)
+        );
         state.borrow_mut().fail_read = false;
         state.borrow_mut().fail_write = Some(failure(ErrorCode::DiskFull, Effect::NoChange));
-        assert!(matches!(service.save_body(save(&original, "new"), now()), Err(error) if error.code == ErrorCode::DiskFull));
+        assert!(
+            matches!(service.save_body(save(&original, "new"), now()), Err(error) if error.code == ErrorCode::DiskFull)
+        );
         assert_eq!(service.generation(), generation);
         assert_eq!(state.borrow().note.note.body, "old");
         state.borrow_mut().fail_write = Some(failure(ErrorCode::OutcomeUncertain, Effect::Unknown));
-        assert!(matches!(service.save_body(save(&original, "new"), now()), Err(error) if error.effect == Effect::Unknown));
+        assert!(
+            matches!(service.save_body(save(&original, "new"), now()), Err(error) if error.effect == Effect::Unknown)
+        );
         assert_eq!(service.index_status(), IndexStatus::Unavailable);
         assert!(service.search(&query("old")).is_err());
         state.borrow_mut().fail_write = None;
