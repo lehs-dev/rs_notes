@@ -339,7 +339,11 @@ pub(super) fn private_file(dir: &Dir, name: &Name) -> Result<Option<FileSnapshot
     if Mode::from_raw_mode(stat.st_mode) != (Mode::RUSR | Mode::WUSR) {
         return Err(failure(ErrorCode::PermissionDenied));
     }
-    inspect(dir, name)
+    let file = inspect(dir, name)?.ok_or_else(|| failure(ErrorCode::RevisionConflict))?;
+    if file.stamp.identity != Identity::of(&stat) || !file.stamp.is_private() {
+        return Err(failure(ErrorCode::RevisionConflict));
+    }
+    Ok(Some(file))
 }
 
 fn filename(id: RecoveryId) -> Result<Name, CoreError> {

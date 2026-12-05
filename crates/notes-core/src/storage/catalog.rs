@@ -336,7 +336,8 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let path = env::temp_dir().join(format!(
+            let base = env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
+            let path = base.join(format!(
                 "rs-notes-catalog-{}",
                 OperationId::generate().unwrap()
             ));

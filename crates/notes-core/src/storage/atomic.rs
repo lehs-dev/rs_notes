@@ -24,6 +24,10 @@ pub(crate) struct FileStamp {
 }
 
 impl FileStamp {
+    pub(super) fn is_private(&self) -> bool {
+        self.mode == (Mode::RUSR | Mode::WUSR)
+    }
+
     fn new(parent: &Dir, name: &Name, stat: &Stat, revision: Revision) -> Self {
         Self {
             parent: parent.identity(),

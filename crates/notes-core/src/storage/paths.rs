@@ -50,9 +50,13 @@ pub(super) fn absolute_components(path: &Path) -> Result<Vec<Name>, CoreError> {
 
 pub(super) fn normalized_absolute(path: &Path) -> Result<PathBuf, CoreError> {
     let names = absolute_components(path)?;
-    if names.is_empty() { return Err(failure(ErrorCode::InvalidPath)); }
+    if names.is_empty() {
+        return Err(failure(ErrorCode::InvalidPath));
+    }
     let mut normalized = PathBuf::from("/");
-    for name in names { normalized.push(name.as_os_str()); }
+    for name in names {
+        normalized.push(name.as_os_str());
+    }
     Ok(normalized)
 }
 

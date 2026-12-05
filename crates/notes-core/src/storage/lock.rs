@@ -95,3 +95,14 @@ impl StableLock {
         Ok(())
     }
 }
+
+impl Drop for StableLock {
+    fn drop(&mut self) {
+        // Explicitly unlock this open file description before closing it.
+        // A concurrently forked child may temporarily inherit a CLOEXEC
+        // descriptor until exec. Dropping the last parent descriptor alone
+        // need not release the kernel lock immediately in that interval.
+        // Never unlink or replace the persistent lock file.
+        let _ = fs::flock(&self.fd, FlockOperation::Unlock);
+    }
+}

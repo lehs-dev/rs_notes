@@ -3,7 +3,11 @@
 //! search index, runtime, GTK, or generic arbitrary-path mutation surface.
 //! Destructive plans/cleanup and runtime admission are downstream tasks.
 
-use crate::api::{AppSettings, CoreError, DraftSnapshot, FolderId, FolderInfo, LibraryAccess, LibraryId, LibraryIssue, NoteId, NoteLocation, NoteVersion, OpenMode, RecoveryDraft, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote};
+use crate::api::{
+    AppSettings, CoreError, DraftSnapshot, FolderId, FolderInfo, LibraryAccess, LibraryId,
+    LibraryIssue, NoteId, NoteLocation, NoteVersion, OpenMode, RecoveryDraft, RecoveryId,
+    RecoveryKey, RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote,
+};
 use std::path::{Path, PathBuf};
 
 pub(crate) struct NoteHeader {
@@ -39,17 +43,50 @@ pub(crate) struct ExportObservation {
 }
 
 pub(crate) trait StoragePort {
-    fn open(&mut self, path: &Path, mode: OpenMode, now: Timestamp) -> Result<LibraryScan, CoreError>;
+    fn open(
+        &mut self,
+        path: &Path,
+        mode: OpenMode,
+        now: Timestamp,
+    ) -> Result<LibraryScan, CoreError>;
     fn scan(&mut self) -> Result<LibraryScan, CoreError>;
     fn recover(&mut self) -> Result<LibraryScan, CoreError>;
-    fn read_note(&mut self, id: NoteId, expected: Option<&NoteVersion>) -> Result<VersionedNote, CoreError>;
-    fn write_body(&mut self, id: NoteId, expected: &NoteVersion, body: &str, now: Timestamp) -> Result<VersionedNote, CoreError>;
-    fn set_pinned(&mut self, id: NoteId, expected: &NoteVersion, pinned: bool) -> Result<VersionedNote, CoreError>;
-    fn move_note(&mut self, id: NoteId, expected: &NoteVersion, destination: FolderId) -> Result<VersionedNote, CoreError>;
+    fn read_note(
+        &mut self,
+        id: NoteId,
+        expected: Option<&NoteVersion>,
+    ) -> Result<VersionedNote, CoreError>;
+    fn write_body(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        body: &str,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError>;
+    fn set_pinned(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        pinned: bool,
+    ) -> Result<VersionedNote, CoreError>;
+    fn move_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        destination: FolderId,
+    ) -> Result<VersionedNote, CoreError>;
     fn read_settings(&self) -> Result<AppSettings, CoreError>;
     fn write_settings(&mut self, settings: &AppSettings) -> Result<(), CoreError>;
-    fn save_recovery(&self, draft: &DraftSnapshot, id: RecoveryId) -> Result<RecoverySummary, CoreError>;
+    fn save_recovery(
+        &self,
+        draft: &DraftSnapshot,
+        id: RecoveryId,
+    ) -> Result<RecoverySummary, CoreError>;
     fn list_recovery(&self) -> Result<(Vec<RecoverySummary>, Vec<LibraryIssue>), CoreError>;
-    fn read_recovery(&self, key: RecoveryKey, expected: &RecoveryVersion) -> Result<RecoveryDraft, CoreError>;
+    fn read_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+    ) -> Result<RecoveryDraft, CoreError>;
     fn inspect_export(&self, path: &Path) -> Result<ExportObservation, CoreError>;
 }
