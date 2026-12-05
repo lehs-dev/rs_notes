@@ -4,9 +4,9 @@
 //! Services/runtime own command validation, scheduling and token lifecycle.
 
 use super::{
-    atomic::{FileSnapshot, FileStamp, WriteExpectation, atomic_write, inspect, move_file},
+    atomic::{FileSnapshot, FileStamp, WriteExpectation, atomic_write, inspect, move_directory, move_file},
     catalog::Catalog,
-    codec::note::NoteDocument,
+    codec::{manifests::FolderManifest, note::NoteDocument},
     export_guard::inspect_direct,
     failure,
     journal::{LockedLibrary, initialize_empty, open_existing},
@@ -17,15 +17,16 @@ use super::{
 };
 use crate::{
     api::{
-        AppSettings, CoreError, DraftSnapshot, ErrorCode, FolderId, FolderInfo, LibraryAccess,
-        LibraryId, LibraryIssue, NoteId, NoteLocation, NoteVersion, OpenMode, RecoveryDraft,
-        RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, Timestamp, VersionedNote,
+        AppSettings, CoreError, DraftSnapshot, ErrorCode, FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess,
+        LibraryId, LibraryIssue, NoteId, NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft,
+        RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote,
     },
     ports::storage::{ExportObservation, LibraryScan, NoteHeader, StoragePort},
 };
 use rustix::fs::{self, OFlags};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -126,7 +127,13 @@ impl FilesystemStorage {
     }
 }
 
-fn scan_view(catalog: &Catalog) -> LibraryScan {
+fn scan_view(library: &LockedLibrary) -> LibraryScan {
+    let catalog = &library.catalog;
+    let identity = library.root.identity();
+    let mut evidence = b"rs-notes:library-root:v1\0".to_vec();
+    evidence.extend_from_slice(&identity.device.to_be_bytes());
+    evidence.extend_from_slice(&identity.inode.to_be_bytes());
+    evidence.extend_from_slice(library.root.native_path().as_os_str().as_bytes());
     let mut counts = BTreeMap::<FolderId, u64>::new();
     let notes = catalog
         .notes
@@ -160,6 +167,7 @@ fn scan_view(catalog: &Catalog) -> LibraryScan {
         .collect();
     LibraryScan {
         id: catalog.manifest.id,
+        root_fingerprint: Revision::of_bytes(&evidence),
         default_folder_id: catalog.manifest.default_folder_id,
         access: if catalog.issues.is_empty() {
             LibraryAccess::Ready
@@ -236,6 +244,77 @@ fn read_after_publication(
     result.map_err(uncertain)
 }
 
+fn folder_parent(library: &LockedLibrary, parent: Option<FolderId>) -> Result<Dir, CoreError> {
+    if let Some(id) = parent {
+        return library
+            .catalog
+            .folders
+            .get(&id)
+            .map(|record| record.directory.clone())
+            .ok_or_else(|| failure(ErrorCode::NotFound));
+    }
+    library.root.child(&Name::new("folders")?)
+}
+
+fn check_folder_name(
+    library: &LockedLibrary,
+    parent: Option<FolderId>,
+    except: Option<FolderId>,
+    name: &FolderName,
+) -> Result<(), CoreError> {
+    if library.catalog.folders.iter().any(|(id, record)| {
+        Some(*id) != except
+            && record.parent == parent
+            && record.manifest.name.collision_key() == name.collision_key()
+    }) {
+        return Err(failure(ErrorCode::NameCollision));
+    }
+    Ok(())
+}
+
+fn checked_folder(
+    library: &mut LockedLibrary,
+    id: FolderId,
+    expected: &FolderVersion,
+) -> Result<(), CoreError> {
+    library.scan_committed()?;
+    library.catalog.ensure_writable()?;
+    let folder = library.catalog.folders.get(&id)
+        .ok_or_else(|| failure(ErrorCode::NotFound))?;
+    if &folder.version != expected {
+        return Err(failure(ErrorCode::RevisionConflict));
+    }
+    if id == library.catalog.manifest.default_folder_id {
+        return Err(failure(ErrorCode::ProtectedFolder));
+    }
+    library.check_lock()
+}
+
+fn folder_view(library: &LockedLibrary, id: FolderId) -> Result<FolderInfo, CoreError> {
+    scan_view(library).folders.into_iter().find(|folder| folder.id == id)
+        .ok_or_else(|| failure(ErrorCode::NotFound))
+}
+
+fn folder_after_publication(
+    library: &mut LockedLibrary,
+    id: FolderId,
+    directory: &Dir,
+    manifest_revision: Revision,
+) -> Result<FolderInfo, CoreError> {
+    (|| {
+        library.scan_committed()?;
+        library.catalog.ensure_writable()?;
+        let record = library.catalog.folders.get(&id)
+            .ok_or_else(|| failure(ErrorCode::RevisionConflict))?;
+        if record.directory.identity() != directory.identity()
+            || record.stamp.revision != manifest_revision
+        {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
+        folder_view(library, id)
+    })().map_err(uncertain)
+}
+
 impl StoragePort for FilesystemStorage {
     fn open(
         &mut self,
@@ -257,7 +336,7 @@ impl StoragePort for FilesystemStorage {
                 return Err(failure(ErrorCode::InvalidPath));
             }
             active.recover_pending()?;
-            return Ok(scan_view(&active.catalog));
+            return Ok(scan_view(active));
         }
         // Keep the old active library and its lock until the candidate
         // has been prepared and checked. Config publication is separate.
@@ -266,7 +345,7 @@ impl StoragePort for FilesystemStorage {
             OpenMode::CreateEmpty => initialize_empty(&root, now, |_| Ok(()))?,
         };
         prepared.check_lock()?;
-        let view = scan_view(&prepared.catalog);
+        let view = scan_view(&prepared);
         self.known.insert(native);
         self.active = Some(prepared);
         Ok(view)
@@ -275,13 +354,13 @@ impl StoragePort for FilesystemStorage {
     fn scan(&mut self) -> Result<LibraryScan, CoreError> {
         let active = self.active_mut()?;
         active.scan_committed()?;
-        Ok(scan_view(&active.catalog))
+        Ok(scan_view(active))
     }
 
     fn recover(&mut self) -> Result<LibraryScan, CoreError> {
         let active = self.active_mut()?;
         active.recover_pending()?;
-        Ok(scan_view(&active.catalog))
+        Ok(scan_view(active))
     }
 
     fn read_note(
@@ -300,6 +379,132 @@ impl StoragePort for FilesystemStorage {
             return Err(failure(ErrorCode::RevisionConflict));
         }
         record.read(id)
+    }
+
+    fn committed_notes(&mut self) -> Result<Vec<VersionedNote>, CoreError> {
+        let active = self.active_mut()?;
+        active.scan_committed()?;
+        active.catalog.notes.iter()
+            .filter(|(_, record)| matches!(record.location, NoteLocation::Active(_)))
+            .map(|(&id, record)| record.read(id))
+            .collect()
+    }
+
+    fn create_note(
+        &mut self,
+        folder: FolderId,
+        id: NoteId,
+        body: &str,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError> {
+        let active = self.active_mut()?;
+        active.scan_committed()?;
+        active.catalog.ensure_writable()?;
+        if active.catalog.notes.contains_key(&id) {
+            return Err(failure(ErrorCode::DuplicateId));
+        }
+        let target = active.catalog.folders.get(&folder)
+            .ok_or_else(|| failure(ErrorCode::NotFound))?;
+        let document = NoteDocument::create(id, now, body)?;
+        active.check_lock()?;
+        let stamp = atomic_write(
+            &target.directory,
+            &Name::new(format!("{id}.md"))?,
+            document.original(),
+            WriteExpectation::NoReplace,
+            |_| Ok(()),
+        )?;
+        read_after_publication(active, id, &stamp)
+    }
+
+    fn create_folder(
+        &mut self,
+        parent: Option<FolderId>,
+        id: FolderId,
+        name: FolderName,
+        now: Timestamp,
+    ) -> Result<FolderInfo, CoreError> {
+        let active = self.active_mut()?;
+        active.scan_committed()?;
+        active.catalog.ensure_writable()?;
+        if active.catalog.folders.contains_key(&id) {
+            return Err(failure(ErrorCode::DuplicateId));
+        }
+        check_folder_name(active, parent, None, &name)?;
+        let target = folder_parent(active, parent)?;
+        let final_name = Name::new(id.to_string())?;
+        if target.entry(&final_name)?.is_some() {
+            return Err(failure(ErrorCode::NameCollision));
+        }
+        let bytes = FolderManifest::create(id, name, now)?.bytes()?;
+        active.check_lock()?;
+        // Only the final no-replace rename exposes the recognized UUID
+        // directory. An interrupted private stage is never adopted as a
+        // folder or recursively deleted. It contains no user note data.
+        let control = active.root.child(&Name::new(".rs-notes")?)?;
+        let stage_name = Name::new(format!("folder-stage-{}", OperationId::generate()?))?;
+        let stage = control.create_child(&stage_name)?;
+        atomic_write(
+            &stage, &Name::new(".folder.toml")?, &bytes,
+            WriteExpectation::NoReplace, |_| Ok(()),
+        )?;
+        active.check_lock()?;
+        let moved = move_directory(&control, &stage_name, &stage, &target, &final_name)?;
+        folder_after_publication(active, id, &moved, Revision::of_bytes(&bytes))
+    }
+
+    fn rename_folder(
+        &mut self,
+        id: FolderId,
+        expected: &FolderVersion,
+        name: FolderName,
+    ) -> Result<FolderInfo, CoreError> {
+        let active = self.active_mut()?;
+        checked_folder(active, id, expected)?;
+        let record = active.catalog.folders.get(&id)
+            .ok_or_else(|| failure(ErrorCode::NotFound))?;
+        check_folder_name(active, record.parent, Some(id), &name)?;
+        let directory = record.directory.clone();
+        let filename = Name::new(".folder.toml")?;
+        if record.manifest.name == name {
+            durable_existing(&directory, &filename, &record.stamp)?;
+            return folder_view(active, id);
+        }
+        let bytes = record.manifest.renamed(name)?.bytes()?;
+        let stamp = atomic_write(
+            &directory, &filename, &bytes,
+            WriteExpectation::Replace(record.stamp.clone()), |_| Ok(()),
+        )?;
+        folder_after_publication(active, id, &directory, stamp.revision)
+    }
+
+    fn move_folder(
+        &mut self,
+        id: FolderId,
+        expected: &FolderVersion,
+        parent: Option<FolderId>,
+    ) -> Result<FolderInfo, CoreError> {
+        let active = self.active_mut()?;
+        checked_folder(active, id, expected)?;
+        let record = active.catalog.folders.get(&id)
+            .ok_or_else(|| failure(ErrorCode::NotFound))?;
+        let source = folder_parent(active, record.parent)?;
+        let destination = folder_parent(active, parent)?;
+        check_folder_name(active, parent, Some(id), &record.manifest.name)?;
+        if destination.includes(record.directory.identity()) {
+            return Err(failure(ErrorCode::FolderCycle));
+        }
+        let directory = record.directory.clone();
+        let name = Name::new(id.to_string())?;
+        if record.parent == parent {
+            durable_existing(&directory, &Name::new(".folder.toml")?, &record.stamp)?;
+            directory.sync()?;
+            source.sync()?;
+            return folder_view(active, id);
+        }
+        let revision = record.stamp.revision;
+        let moved = move_directory(&source, &name, &directory, &destination, &name)?;
+        folder_after_publication(active, id, &moved, revision)
     }
 
     fn write_body(
@@ -459,9 +664,8 @@ mod tests {
     use super::*;
     use crate::{
         api::{
-            DraftGeneration, EditorSessionId, FolderName, OperationId, RecoveryOriginStatus, Theme,
+            DraftGeneration, EditorSessionId, RecoveryOriginStatus, Theme,
         },
-        storage::codec::manifests::FolderManifest,
     };
     use std::{env, fs, os::unix::fs::DirBuilderExt};
 
@@ -658,4 +862,42 @@ mod tests {
         );
         assert!(port.inspect_export(&external).is_ok());
     }
+    #[test]
+    fn create_rename_move_folder_and_note_preserve_identity_and_reject_conflicts() {
+        let fixture = Fixture::new();
+        let mut storage = fixture.storage();
+        let view = storage.open(&fixture.0.join("library"), OpenMode::CreateEmpty, now()).unwrap();
+        let id = FolderId::generate().unwrap();
+        let folder = storage.create_folder(None, id, FolderName::new("Việt").unwrap(), now()).unwrap();
+        assert!(matches!(
+            storage.create_folder(None, FolderId::generate().unwrap(), FolderName::new("VIỆT").unwrap(), now()),
+            Err(error) if error.code == ErrorCode::NameCollision
+        ));
+        let nested = storage.create_folder(Some(id), FolderId::generate().unwrap(), FolderName::new("Nested").unwrap(), now()).unwrap();
+        assert!(matches!(
+            storage.move_folder(id, &folder.version, Some(nested.id)),
+            Err(error) if error.code == ErrorCode::FolderCycle
+        ));
+        let note_id = NoteId::generate().unwrap();
+        let note = storage.create_note(nested.id, note_id, "original\r\n", now()).unwrap();
+        assert!(storage.create_note(nested.id, note_id, "overwrite", now()).is_err());
+        let renamed = storage.rename_folder(id, &folder.version, FolderName::new("Renamed").unwrap()).unwrap();
+        assert_ne!(renamed.version, folder.version);
+        assert!(storage.move_folder(id, &folder.version, Some(view.default_folder_id)).is_err());
+        let moved = storage.move_folder(id, &renamed.version, Some(view.default_folder_id)).unwrap();
+        assert_eq!(moved.id, id);
+        assert_eq!(moved.parent_id, Some(view.default_folder_id));
+        assert!(storage.write_body(note_id, &note.version, "stale", now()).is_err());
+        let current = storage.read_note(note_id, None).unwrap();
+        assert_eq!(current.note.body, note.note.body);
+        assert_eq!(current.note.revision, note.note.revision);
+        assert_eq!(current.note.updated_at, note.note.updated_at);
+        let default = storage.scan().unwrap().folders.into_iter().find(|f| f.id == view.default_folder_id).unwrap();
+        assert!(matches!(
+            storage.rename_folder(default.id, &default.version, FolderName::new("Other").unwrap()),
+            Err(error) if error.code == ErrorCode::ProtectedFolder
+        ));
+        assert_eq!(storage.committed_notes().unwrap().len(), 1);
+    }
+
 }
