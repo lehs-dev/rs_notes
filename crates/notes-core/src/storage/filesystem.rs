@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     api::{
-        AppSettings, CoreError, DraftSnapshot, Effect, ErrorCode, ExportReceipt, FolderId,
+        AppSettings, CoreError, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportReceipt, FolderId,
         FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue, NoteId,
         NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft, RecoveryId, RecoveryKey,
         RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote, validate_body,
@@ -721,6 +721,29 @@ impl StoragePort for FilesystemStorage {
         let origin = self.observed_origin();
         let record = self.recovery.read(key, expected)?;
         Ok(record.draft(origin.as_ref().map(|(id, origin)| (*id, origin))))
+    }
+
+    fn discard_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError> {
+        self.recovery.discard(key, expected, generation, None)
+    }
+
+    fn cleanup_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError> {
+        let (library, origin) = self.observed_origin()
+            .ok_or_else(|| failure(ErrorCode::WrongLocation))?;
+        if library != key.library_id {
+            return Err(failure(ErrorCode::WrongLocation));
+        }
+        self.recovery.discard(key, expected, generation, Some(&origin))
     }
 
     fn import_note(

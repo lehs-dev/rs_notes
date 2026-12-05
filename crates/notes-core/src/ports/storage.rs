@@ -4,7 +4,7 @@
 //! Destructive plans/cleanup and runtime admission are downstream tasks.
 
 use crate::api::{
-    AppSettings, CoreError, DraftSnapshot, ExportReceipt, FolderId, FolderInfo, FolderName,
+    AppSettings, CoreError, DraftGeneration, DraftSnapshot, ExportReceipt, FolderId, FolderInfo, FolderName,
     FolderVersion, LibraryAccess, LibraryId, LibraryIssue, NoteId, NoteLocation, NoteVersion,
     OpenMode, RecoveryDraft, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, Revision,
     Timestamp, VersionedNote,
@@ -127,6 +127,19 @@ pub(crate) trait StoragePort {
         key: RecoveryKey,
         expected: &RecoveryVersion,
     ) -> Result<RecoveryDraft, CoreError>;
+    fn discard_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError>;
+    /// Cleanup may only use a record observed in the same active origin.
+    fn cleanup_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError>;
     fn import_note(
         &mut self,
         source: &Path,

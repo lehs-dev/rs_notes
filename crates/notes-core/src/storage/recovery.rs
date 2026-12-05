@@ -5,7 +5,7 @@
 
 use super::codec::record::{digest, exact_keys, field, hex, object, parse_id, parse_u64, unhex};
 use super::{
-    atomic::{FileSnapshot, FileStamp, WriteExpectation, WriteStage, atomic_write, inspect},
+    atomic::{FileSnapshot, FileStamp, WriteExpectation, WriteStage, atomic_write, inspect, remove_verified},
     failure,
     lock::StableLock,
     os_error,
@@ -390,6 +390,30 @@ impl RecoveryStore {
         }
         self.lock.check()?;
         Ok(stored)
+    }
+
+    /// Exact version binds the record bytes, stored origin, and file identity.
+    /// Explicit app-scoped discard does not need a currently open library.
+    pub(crate) fn discard(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+        required_origin: Option<&Origin>,
+    ) -> Result<(), CoreError> {
+        let dir = self.directory(key.library_id, key.note_id, false)?;
+        let stored = Self::stored(&dir, key.library_id, key.note_id, key.recovery_id)?
+            .ok_or_else(|| failure(ErrorCode::NotFound))?;
+        if stored.record.key != key
+            || &stored.version != expected
+            || stored.record.generation != generation
+            || required_origin.is_some_and(|origin| origin != &stored.record.origin)
+        {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
+        self.lock.check()?;
+        remove_verified(&dir, &filename(key.recovery_id)?, &stored.stamp)?;
+        self.lock.check().map_err(uncertain)
     }
 
     pub(crate) fn save(

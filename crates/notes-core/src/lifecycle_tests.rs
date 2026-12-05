@@ -615,6 +615,24 @@ mod fake_storage {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
+        fn discard_recovery(
+            &self,
+            _: RecoveryKey,
+            _: &RecoveryVersion,
+            _: DraftGeneration,
+        ) -> Result<(), CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn cleanup_recovery(
+            &self,
+            _: RecoveryKey,
+            _: &RecoveryVersion,
+            _: DraftGeneration,
+        ) -> Result<(), CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
         fn import_note(
             &mut self,
             _: &Path,
