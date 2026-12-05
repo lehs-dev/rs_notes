@@ -42,3 +42,6 @@ mod services;
 
 #[cfg(test)]
 mod lifecycle_tests;
+
+mod runtime;
+pub use runtime::{CoreConnection, CoreHandle, CoreReceiver, start_core};

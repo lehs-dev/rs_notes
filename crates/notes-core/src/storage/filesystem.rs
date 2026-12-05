@@ -10,7 +10,7 @@ use super::{
     codec::{manifests::FolderManifest, note::NoteDocument},
     export_guard::{self, inspect_direct},
     failure,
-    journal::{LockedLibrary, initialize_empty, open_existing},
+    journal::{LockedLibrary, destructive, initialize_empty, open_existing},
     os_error,
     paths::{Dir, Name, XdgPaths, normalized_absolute, open_regular},
     recovery::{Origin, RecoveryRecord, RecoveryStore, private_file},
@@ -18,13 +18,15 @@ use super::{
 };
 use crate::{
     api::{
-        AppSettings, CoreError, DraftSnapshot, Effect, ErrorCode, ExportReceipt, FolderId,
-        FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue, NoteId,
-        NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft, RecoveryId, RecoveryKey,
-        RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote, validate_body,
+        AffectedVersion, AppSettings, CoreError, DraftGeneration, DraftSnapshot, Effect, ErrorCode,
+        ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId,
+        LibraryIssue, NoteId, NoteLocation, NoteVersion, OpenMode, OperationId, OperationReport,
+        RecoveryDraft, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt,
+        Revision, Timestamp, VersionedNote, validate_body,
     },
     ports::storage::{
-        ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort,
+        BatchAction, ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort,
+        TrashMetadata,
     },
 };
 use rustix::fs::{self, OFlags};
@@ -154,6 +156,10 @@ fn scan_view(library: &LockedLibrary) -> LibraryScan {
                 updated_at: record.updated_at,
                 pinned: record.pinned,
                 tags: record.tags.clone(),
+                trash: record.trash.as_ref().map(|manifest| TrashMetadata {
+                    original_folder_id: manifest.original_folder_id,
+                    deleted_at: manifest.deleted_at,
+                }),
             }
         })
         .collect();
@@ -624,6 +630,47 @@ impl StoragePort for FilesystemStorage {
         read_after_publication(active, id, &stamp)
     }
 
+    fn trash_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError> {
+        destructive::trash_note(self.active_mut()?, id, expected, now, |_| Ok(()))
+    }
+
+    fn restore_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+    ) -> Result<RestoreReceipt, CoreError> {
+        let (note, used_fallback) =
+            destructive::restore_note(self.active_mut()?, id, expected, |_| Ok(()))?;
+        let actual_folder = note
+            .note
+            .location
+            .folder_id()
+            .ok_or_else(|| uncertain(failure(ErrorCode::InternalInvariant)))?;
+        Ok(RestoreReceipt {
+            note,
+            actual_folder,
+            used_fallback,
+        })
+    }
+
+    fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<(), CoreError> {
+        destructive::purge_note(self.active_mut()?, id, expected, |_| Ok(()))
+    }
+
+    fn execute_batch(
+        &mut self,
+        action: BatchAction,
+        affected: &[AffectedVersion],
+        now: Timestamp,
+    ) -> Result<OperationReport, CoreError> {
+        destructive::batch::execute(self.active_mut()?, action, affected, now, |_| Ok(()))
+    }
+
     fn read_settings(&self) -> Result<AppSettings, CoreError> {
         self.config.require_private()?;
         private_file(&self.config, &Name::new("settings.toml")?)?
@@ -723,6 +770,31 @@ impl StoragePort for FilesystemStorage {
         Ok(record.draft(origin.as_ref().map(|(id, origin)| (*id, origin))))
     }
 
+    fn discard_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError> {
+        self.recovery.discard(key, expected, generation, None)
+    }
+
+    fn cleanup_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError> {
+        let (library, origin) = self
+            .observed_origin()
+            .ok_or_else(|| failure(ErrorCode::WrongLocation))?;
+        if library != key.library_id {
+            return Err(failure(ErrorCode::WrongLocation));
+        }
+        self.recovery
+            .discard(key, expected, generation, Some(&origin))
+    }
+
     fn import_note(
         &mut self,
         source: &Path,
@@ -801,8 +873,7 @@ impl StoragePort for FilesystemStorage {
     }
 
     fn inspect_export(&self, path: &Path) -> Result<ExportObservation, CoreError> {
-        // App-scoped; no active library is necessary. Portal aliases are
-        // not accepted here: runtime must establish supported mapping.
+        // App-scoped; the same guard also runs at publication.
         Ok(inspect_direct(path, &self.protected_roots()?)?.observation())
     }
 }

@@ -87,7 +87,7 @@ fn save(note: &VersionedNote, text: &str) -> SaveBodyRequest {
         expected: note.version.clone(),
         session_id: EditorSessionId::generate().unwrap(),
         generation: DraftGeneration::new(2),
-        recovery_id: Some(RecoveryId::generate().unwrap()),
+        recovery_id: None,
         body: text.into(),
     }
 }
@@ -468,6 +468,7 @@ mod fake_storage {
                 updated_at: note.note.updated_at,
                 pinned: note.note.pinned,
                 tags: note.note.tags.clone(),
+                trash: None,
             }],
             issues: Vec::new(),
         }
@@ -587,6 +588,36 @@ mod fake_storage {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
+        fn trash_note(
+            &mut self,
+            _: NoteId,
+            _: &NoteVersion,
+            _: Timestamp,
+        ) -> Result<VersionedNote, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn restore_note(
+            &mut self,
+            _: NoteId,
+            _: &NoteVersion,
+        ) -> Result<RestoreReceipt, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn purge_note(&mut self, _: NoteId, _: &NoteVersion) -> Result<(), CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn execute_batch(
+            &mut self,
+            _: crate::ports::storage::BatchAction,
+            _: &[AffectedVersion],
+            _: Timestamp,
+        ) -> Result<OperationReport, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
         fn read_settings(&self) -> Result<AppSettings, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
@@ -612,6 +643,24 @@ mod fake_storage {
             _: RecoveryKey,
             _: &RecoveryVersion,
         ) -> Result<RecoveryDraft, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn discard_recovery(
+            &self,
+            _: RecoveryKey,
+            _: &RecoveryVersion,
+            _: DraftGeneration,
+        ) -> Result<(), CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn cleanup_recovery(
+            &self,
+            _: RecoveryKey,
+            _: &RecoveryVersion,
+            _: DraftGeneration,
+        ) -> Result<(), CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
@@ -696,4 +745,421 @@ mod fake_storage {
         assert!(receipt.value.changed);
         assert_eq!(state.borrow().note.note.body, "new");
     }
+}
+
+#[test]
+fn recovery_stream_cleanup_watermark_discard_and_restart_export() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let library = fixture.0.join("library");
+    let opened = service
+        .open(&library, OpenMode::CreateEmpty, now())
+        .unwrap();
+    let note = service
+        .create_note(opened.value.default_folder_id, "base", now())
+        .unwrap()
+        .value;
+    let mut a = DraftSnapshot {
+        library_id: opened.value.id,
+        note_id: note.note.id,
+        session_id: EditorSessionId::generate().unwrap(),
+        expected: note.version.clone(),
+        generation: DraftGeneration::new(3),
+        body: "newer\r\n".into(),
+        captured_at: now(),
+    };
+    let mut b = a.clone();
+    b.session_id = EditorSessionId::generate().unwrap();
+    b.generation = DraftGeneration::new(10);
+    b.body = "other session".into();
+    let sa = service.save_recovery(&a, None).unwrap();
+    let sb = service.save_recovery(&b, None).unwrap();
+    assert_ne!(sa.key, sb.key);
+    let mut request = save(&note, "older");
+    request.session_id = a.session_id;
+    request.generation = DraftGeneration::new(2);
+    request.recovery_id = Some(sa.key.recovery_id);
+    let saved = service.save_body(request, now()).unwrap();
+    assert_eq!(service.list_recovery().unwrap().0.len(), 2);
+    let mut request = save(&note, &a.body);
+    request.session_id = a.session_id;
+    request.generation = a.generation;
+    request.expected = saved.value.version;
+    request.recovery_id = Some(sa.key.recovery_id);
+    service.save_body(request, now()).unwrap();
+    let remaining = service.list_recovery().unwrap().0;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, sb.key);
+    assert!(service.save_recovery(&a, Some(sa.key.recovery_id)).is_err());
+    a.generation = DraftGeneration::new(4);
+    a.body = "later".into();
+    let later = service.save_recovery(&a, Some(sa.key.recovery_id)).unwrap();
+    assert!(
+        service
+            .discard_recovery(later.key, &sa.version, later.generation)
+            .is_err()
+    );
+    assert!(
+        service
+            .discard_recovery(later.key, &later.version, sa.generation)
+            .is_err()
+    );
+    service
+        .discard_recovery(later.key, &later.version, later.generation)
+        .unwrap();
+    a.generation = DraftGeneration::new(5);
+    assert!(service.save_recovery(&a, Some(sa.key.recovery_id)).is_err());
+    let current = service
+        .read_note(note.note.id, NoteLocationKind::Active)
+        .unwrap();
+    let mut no_snapshot = save(&current, &current.note.body);
+    no_snapshot.generation = DraftGeneration::new(7);
+    service.save_body(no_snapshot.clone(), now()).unwrap();
+    let late = DraftSnapshot {
+        session_id: no_snapshot.session_id,
+        expected: current.version.clone(),
+        generation: no_snapshot.generation,
+        body: current.note.body.clone(),
+        ..b.clone()
+    };
+    assert!(service.save_recovery(&late, None).is_err());
+    drop(service);
+    let mut service = fixture.indexed_service();
+    let entries = service.list_recovery().unwrap().0;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].key, sb.key);
+    assert_eq!(entries[0].generation, b.generation);
+    assert_eq!(entries[0].origin_status, RecoveryOriginStatus::Unavailable);
+    let target = fixture.0.join("external/recovered.md");
+    service
+        .export_draft(
+            &ExportDraftSource::Recovery {
+                key: sb.key,
+                expected: sb.version.clone(),
+            },
+            &target,
+            &ExportAuthorization::NoReplace,
+        )
+        .unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b.body.as_bytes());
+    assert!(service.read_recovery(sb.key, &sa.version).is_err());
+    service
+        .discard_recovery(sb.key, &sb.version, b.generation)
+        .unwrap();
+    assert!(service.list_recovery().unwrap().0.is_empty());
+}
+
+#[test]
+fn trash_restore_preserves_note_and_updates_index_without_overwrite() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let opened = service
+        .open(&fixture.0.join("library"), OpenMode::CreateEmpty, now())
+        .unwrap();
+    let folder = opened.value.default_folder_id;
+    let note = service
+        .create_note(folder, "# Điện thoại\r\n", now())
+        .unwrap()
+        .value;
+    assert_eq!(service.search(&query("dien")).unwrap().hits.len(), 1);
+    let trashed = service
+        .trash_note(note.note.id, &note.version, now())
+        .unwrap()
+        .value;
+    assert_eq!(trashed.note.location, NoteLocation::Trash);
+    assert_eq!(trashed.note.id, note.note.id);
+    assert_eq!(trashed.note.revision, note.note.revision);
+    assert_eq!(trashed.note.updated_at, note.note.updated_at);
+    assert_eq!(trashed.note.body, note.note.body);
+    assert!(service.search(&query("dien")).unwrap().hits.is_empty());
+    assert!(
+        service
+            .read_note(note.note.id, NoteLocationKind::Active)
+            .is_err()
+    );
+    assert!(service.restore_note(note.note.id, &note.version).is_err());
+    let restored = service
+        .restore_note(note.note.id, &trashed.version)
+        .unwrap()
+        .value;
+    assert_eq!(restored.actual_folder, folder);
+    assert!(!restored.used_fallback);
+    assert_eq!(restored.note.note.revision, note.note.revision);
+    assert_eq!(restored.note.note.body, note.note.body);
+    assert_eq!(service.search(&query("dien")).unwrap().hits.len(), 1);
+    let trashed = service
+        .trash_note(note.note.id, &restored.note.version, now())
+        .unwrap()
+        .value;
+    let path = fixture
+        .0
+        .join("library/trash")
+        .join(note.note.id.to_string())
+        .join("entry.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{manifest}\n# external modification\n")).unwrap();
+    assert!(
+        matches!(service.restore_note(note.note.id, &trashed.version), Err(error) if error.code == ErrorCode::RevisionConflict)
+    );
+    let current = service
+        .read_note(note.note.id, NoteLocationKind::Trash)
+        .unwrap();
+    assert_ne!(current.version, trashed.version);
+    assert_eq!(current.note.revision, note.note.revision);
+}
+
+#[test]
+fn failed_recovery_cleanup_warns_but_does_not_undo_durable_save() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let opened = service
+        .open(&fixture.0.join("library"), OpenMode::CreateEmpty, now())
+        .unwrap();
+    let note = service
+        .create_note(opened.value.default_folder_id, "base", now())
+        .unwrap()
+        .value;
+    let draft = DraftSnapshot {
+        library_id: opened.value.id,
+        note_id: note.note.id,
+        session_id: EditorSessionId::generate().unwrap(),
+        expected: note.version.clone(),
+        generation: DraftGeneration::new(3),
+        body: "durable".into(),
+        captured_at: now(),
+    };
+    let snapshot = service.save_recovery(&draft, None).unwrap();
+    let record = fixture
+        .0
+        .join("state/recovery")
+        .join(draft.library_id.to_string())
+        .join(draft.note_id.to_string())
+        .join(format!("{}.toml", snapshot.key.recovery_id));
+    let changed = format!(
+        "{}\n# synthetic external change\n",
+        fs::read_to_string(&record).unwrap()
+    );
+    fs::write(&record, &changed).unwrap();
+    let mut request = save(&note, &draft.body);
+    request.session_id = draft.session_id;
+    request.generation = draft.generation;
+    request.recovery_id = Some(snapshot.key.recovery_id);
+    let receipt = service.save_body(request, now()).unwrap();
+    assert!(receipt.value.changed);
+    assert!(
+        receipt
+            .warnings
+            .iter()
+            .any(|warning| warning.code == WarningCode::RecoverySnapshotFailed)
+    );
+    assert_eq!(
+        service
+            .read_note(note.note.id, NoteLocationKind::Active)
+            .unwrap()
+            .note
+            .body,
+        draft.body
+    );
+    assert_eq!(fs::read_to_string(&record).unwrap(), changed);
+}
+
+#[test]
+fn destructive_plans_reject_changed_generation_and_trash_manifest() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let opened = service
+        .open(&fixture.0.join("library"), OpenMode::CreateEmpty, now())
+        .unwrap();
+    let folder = opened.value.default_folder_id;
+    let note = service.create_note(folder, "body", now()).unwrap().value;
+    let plan = service
+        .plan_destructive(DestructiveIntent::TrashNote {
+            id: note.note.id,
+            expected: note.version.clone(),
+        })
+        .unwrap();
+    assert_eq!(plan.note_count, 1);
+    assert_eq!(plan.folder_count, 0);
+    assert!(!plan.irreversible);
+    service.revalidate_destructive(&plan).unwrap();
+    let pinned = service
+        .pin(note.note.id, &note.version, true)
+        .unwrap()
+        .value;
+    assert!(
+        matches!(service.revalidate_destructive(&plan), Err(error) if error.code == ErrorCode::ConfirmationStale)
+    );
+    let trash = service
+        .trash_note(note.note.id, &pinned.version, now())
+        .unwrap()
+        .value;
+    let (_, entries) = service.list_trash().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].version, trash.version);
+    assert_eq!(
+        entries[0].expires_at,
+        "2027-01-04T00:00:00Z".parse().unwrap()
+    );
+    let purge = service
+        .plan_destructive(DestructiveIntent::PurgeNote {
+            id: note.note.id,
+            expected: trash.version.clone(),
+        })
+        .unwrap();
+    assert!(purge.irreversible);
+    service.revalidate_destructive(&purge).unwrap();
+    let path = fixture
+        .0
+        .join("library/trash")
+        .join(note.note.id.to_string())
+        .join("entry.toml");
+    let old = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{old}\n# changed\n")).unwrap();
+    assert!(
+        matches!(service.revalidate_destructive(&purge), Err(error) if error.code == ErrorCode::ConfirmationStale)
+    );
+    let catalog = service.catalog().unwrap();
+    let default = catalog
+        .folders
+        .iter()
+        .find(|item| item.id == folder)
+        .unwrap();
+    assert!(
+        matches!(service.plan_destructive(DestructiveIntent::DeleteFolder { id: folder, expected: default.version.clone() }), Err(error) if error.code == ErrorCode::ProtectedFolder)
+    );
+}
+
+#[test]
+fn folder_batch_trashes_known_notes_then_restores_to_default_and_expiry_is_exact() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let opened = service
+        .open(&fixture.0.join("library"), OpenMode::CreateEmpty, now())
+        .unwrap();
+    let default = opened.value.default_folder_id;
+    let parent = service.create_folder(None, "Parent", now()).unwrap().value;
+    let child = service
+        .create_folder(Some(parent.id), "Child", now())
+        .unwrap()
+        .value;
+    let a = service
+        .create_note(parent.id, "parent body", now())
+        .unwrap()
+        .value;
+    let b = service
+        .create_note(child.id, "child body", now())
+        .unwrap()
+        .value;
+    let plan = service
+        .plan_destructive(DestructiveIntent::DeleteFolder {
+            id: parent.id,
+            expected: parent.version.clone(),
+        })
+        .unwrap();
+    assert_eq!((plan.note_count, plan.folder_count), (2, 2));
+    let result = service.execute_destructive(&plan, now()).unwrap();
+    assert_eq!(result.value.state, OperationState::Complete);
+    assert_eq!(result.value.completed.len(), 4);
+    assert!(result.value.pending.is_empty());
+    let catalog = service.catalog().unwrap();
+    assert_eq!(catalog.folders.len(), 1);
+    assert_eq!(catalog.trash_total, 2);
+    let current = service
+        .read_note(a.note.id, NoteLocationKind::Trash)
+        .unwrap();
+    let restored = service.restore_note(a.note.id, &current.version).unwrap();
+    assert_eq!(restored.value.actual_folder, default);
+    assert!(restored.value.used_fallback);
+    assert_eq!(restored.value.note.note.body, a.note.body);
+    let early = "2027-01-03T23:59:59.999Z".parse().unwrap();
+    let exact = "2027-01-04T00:00:00Z".parse().unwrap();
+    assert!(
+        service
+            .cleanup_expired(early, true)
+            .unwrap()
+            .value
+            .completed
+            .is_empty()
+    );
+    assert!(
+        service
+            .cleanup_expired(exact, false)
+            .unwrap()
+            .value
+            .completed
+            .is_empty()
+    );
+    let receipt = service.cleanup_expired(exact, true).unwrap();
+    assert_eq!(receipt.value.completed, vec![AffectedItem::Note(b.note.id)]);
+    assert!(
+        service
+            .read_note(b.note.id, NoteLocationKind::Trash)
+            .is_err()
+    );
+    assert_eq!(
+        service
+            .read_note(a.note.id, NoteLocationKind::Active)
+            .unwrap()
+            .note
+            .body,
+        a.note.body
+    );
+}
+
+#[test]
+fn blocked_folder_batch_preserves_unknown_content_and_recovers_on_reopen() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let library = fixture.0.join("library");
+    service
+        .open(&library, OpenMode::CreateEmpty, now())
+        .unwrap();
+    let parent = service.create_folder(None, "Folder", now()).unwrap().value;
+    let note = service.create_note(parent.id, "body", now()).unwrap().value;
+    let unknown = library
+        .join("folders")
+        .join(parent.id.to_string())
+        .join("unknown.txt");
+    fs::write(&unknown, b"external bytes").unwrap();
+    let plan = service
+        .plan_destructive(DestructiveIntent::DeleteFolder {
+            id: parent.id,
+            expected: parent.version.clone(),
+        })
+        .unwrap();
+    let result = service.execute_destructive(&plan, now()).unwrap();
+    assert_eq!(result.value.state, OperationState::RecoveryRequired);
+    assert_eq!(
+        result.value.completed,
+        vec![AffectedItem::Note(note.note.id)]
+    );
+    assert_eq!(result.value.pending, vec![AffectedItem::Folder(parent.id)]);
+    assert_eq!(fs::read(&unknown).unwrap(), b"external bytes");
+    assert_eq!(service.index_status(), IndexStatus::Unavailable);
+    assert!(service.catalog().is_err());
+    drop(service);
+    let mut service = fixture.indexed_service();
+    assert!(service.open(&library, OpenMode::Existing, now()).is_err());
+    assert_eq!(fs::read(&unknown).unwrap(), b"external bytes");
+    fs::rename(&unknown, fixture.0.join("external/unknown.txt")).unwrap();
+    service.open(&library, OpenMode::Existing, now()).unwrap();
+    assert_eq!(service.catalog().unwrap().folders.len(), 1);
+    let trashed = service
+        .read_note(note.note.id, NoteLocationKind::Trash)
+        .unwrap();
+    assert_eq!(trashed.note.body, note.note.body);
+    assert_eq!(
+        fs::read(fixture.0.join("external/unknown.txt")).unwrap(),
+        b"external bytes"
+    );
+    let plan = service
+        .plan_destructive(DestructiveIntent::EmptyTrash)
+        .unwrap();
+    let result = service.execute_destructive(&plan, now()).unwrap();
+    assert_eq!(result.value.state, OperationState::Complete);
+    assert_eq!(
+        result.value.completed,
+        vec![AffectedItem::Note(note.note.id)]
+    );
+    assert!(service.list_trash().unwrap().1.is_empty());
 }
