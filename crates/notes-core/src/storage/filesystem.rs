@@ -644,6 +644,10 @@ impl StoragePort for FilesystemStorage {
         Ok(RestoreReceipt { note, actual_folder, used_fallback })
     }
 
+    fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<(), CoreError> {
+        destructive::purge_note(self.active_mut()?, id, expected, |_| Ok(()))
+    }
+
     fn read_settings(&self) -> Result<AppSettings, CoreError> {
         self.config.require_private()?;
         private_file(&self.config, &Name::new("settings.toml")?)?

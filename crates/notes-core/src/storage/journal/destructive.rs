@@ -32,6 +32,7 @@ const STAGE_PREFIX: &str = "destructive-";
 enum Kind {
     Trash,
     Restore,
+    Purge,
 }
 
 impl Kind {
@@ -39,6 +40,7 @@ impl Kind {
         match self {
             Self::Trash => "trash-note",
             Self::Restore => "restore-note",
+            Self::Purge => "purge-note",
         }
     }
 }
@@ -131,6 +133,7 @@ impl Record {
         let kind = match field(&table, "type")? {
             "trash-note" => Kind::Trash,
             "restore-note" => Kind::Restore,
+            "purge-note" => Kind::Purge,
             _ => return Err(blocked()),
         };
         let folder_path = table.get("folder_path").and_then(Value::as_array).ok_or_else(invalid)?
@@ -139,7 +142,7 @@ impl Record {
         if folder_path.is_empty() || folder_path.len() > 128 {
             return Err(invalid());
         }
-        let progress = table.get("progress").and_then(Value::as_integer).and_then(|n| u8::try_from(n).ok()).filter(|n| *n <= if kind == Kind::Trash { 2 } else { 3 }).ok_or_else(invalid)?;
+        let progress = table.get("progress").and_then(Value::as_integer).and_then(|n| u8::try_from(n).ok()).filter(|n| *n <= match kind { Kind::Trash => 2, Kind::Restore => 3, Kind::Purge => 4 }).ok_or_else(invalid)?;
         let entry_table = object(&table, "entry")?;
         let entry = if entry_table.is_empty() { None } else { Some(EntryEvidence::parse(entry_table)?) };
         if entry.is_none() && (kind != Kind::Trash || progress != 0) {
@@ -172,7 +175,7 @@ fn load(dir: &Dir) -> Result<Option<(Record, FileStamp)>, CoreError> {
         .transpose()?;
     for name in dir.names()? {
         if name.as_os_str().to_str().is_some_and(|name| name.starts_with(STAGE_PREFIX))
-            && found.as_ref().is_none_or(|(record, _)| record.kind != Kind::Trash || record.stage_name().ok().as_ref() != Some(&name))
+            && found.as_ref().is_none_or(|(record, _)| record.kind == Kind::Restore || record.stage_name().ok().as_ref() != Some(&name))
         {
             return Err(blocked());
         }
@@ -263,6 +266,10 @@ pub(crate) enum Point {
     NoteProgress,
     EntryPublish,
     EntryProgress,
+    EntryStage,
+    EntryStageProgress,
+    NoteRemove,
+    NoteRemoveProgress,
     ManifestRemove,
     ManifestProgress,
     DirectoryRemove,
@@ -446,6 +453,106 @@ fn replay_restore(
     Ok(())
 }
 
+/// Attachments are outside the v0.1/v0.2 implementation. Refuse to
+/// purge if an owned asset directory exists rather than orphaning or
+/// guessing about v0.3 attachment ownership.
+fn no_owned_assets(root: &Dir, note: NoteId) -> Result<(), CoreError> {
+    let name = Name::new("attachments")?;
+    if let Some(assets) = optional_child(root, &name)?
+        && assets.entry(&Name::new(note.to_string())?)?.is_some()
+    {
+        return Err(blocked());
+    }
+    Ok(())
+}
+
+fn replay_purge(
+    root: &Dir,
+    journal: &Dir,
+    lock: &StableLock,
+    record: &mut Record,
+    stamp: &mut FileStamp,
+    fault: &mut impl FnMut(Point) -> io::Result<()>,
+) -> Result<(), CoreError> {
+    let (_, trash) = parents(root, record)?;
+    no_owned_assets(root, record.note)?;
+    let entry_name = record.entry_name()?;
+    let stage_name = record.stage_name()?;
+    let note_name = Name::new("note.md")?;
+    let manifest_name = Name::new("entry.toml")?;
+    let evidence = record.entry.ok_or_else(blocked)?;
+    lock.check()?;
+    ensure_intent(journal, stamp)?;
+    let stage = match (optional_child(&trash, &entry_name)?, optional_child(journal, &stage_name)?) {
+        (Some(entry), None) if record.progress == 0 => {
+            checked_entry(&entry, record, true)?;
+            if exact_file(&entry, &note_name, record.note_file)?.is_none() {
+                return Err(blocked());
+            }
+            let moved = move_directory(&trash, &entry_name, &entry, journal, &stage_name)?;
+            fault(Point::EntryStage).map_err(io_error)?;
+            Some(moved)
+        }
+        (None, Some(stage)) if record.progress <= 3 => Some(stage),
+        (None, None) if record.progress >= 3 => None,
+        _ => return Err(blocked()),
+    };
+    if let Some(stage) = stage {
+        checked_entry(&stage, record, record.progress < 2)?;
+        if record.progress == 0 && exact_file(&stage, &note_name, record.note_file)?.is_none() {
+            return Err(blocked());
+        }
+        stage.sync()?;
+        journal.sync()?;
+        trash.sync()?;
+        advance(journal, record, stamp, 1)?;
+        fault(Point::EntryStageProgress).map_err(io_error)?;
+        lock.check()?;
+        ensure_intent(journal, stamp)?;
+        no_owned_assets(root, record.note)?;
+        checked_entry(&stage, record, record.progress < 2)?;
+        if let Some(note) = exact_file(&stage, &note_name, record.note_file)? {
+            if record.progress > 1 {
+                return Err(blocked());
+            }
+            NoteDocument::parse(&note.bytes, record.note)?;
+            remove_verified(&stage, &note_name, &note.stamp)?;
+            fault(Point::NoteRemove).map_err(io_error)?;
+        }
+        stage.sync()?;
+        advance(journal, record, stamp, 2)?;
+        fault(Point::NoteRemoveProgress).map_err(io_error)?;
+        lock.check()?;
+        ensure_intent(journal, stamp)?;
+        checked_entry(&stage, record, false)?;
+        if stage.entry(&note_name)?.is_some() {
+            return Err(blocked());
+        }
+        if let Some(manifest) = exact_file(&stage, &manifest_name, evidence.manifest)? {
+            if record.progress > 2 {
+                return Err(blocked());
+            }
+            remove_verified(&stage, &manifest_name, &manifest.stamp)?;
+            fault(Point::ManifestRemove).map_err(io_error)?;
+        }
+        stage.sync()?;
+        advance(journal, record, stamp, 3)?;
+        fault(Point::ManifestProgress).map_err(io_error)?;
+        lock.check()?;
+        ensure_intent(journal, stamp)?;
+        remove_empty_entry(journal, &stage_name, &stage, evidence.directory)?;
+        fault(Point::DirectoryRemove).map_err(io_error)?;
+    }
+    if trash.entry(&entry_name)?.is_some() || journal.entry(&stage_name)?.is_some() {
+        return Err(blocked());
+    }
+    journal.sync()?;
+    trash.sync()?;
+    advance(journal, record, stamp, 4)?;
+    fault(Point::DirectoryProgress).map_err(io_error)?;
+    Ok(())
+}
+
 fn replay(
     root: &Dir,
     journal: &Dir,
@@ -458,21 +565,29 @@ fn replay(
         match record.kind {
             Kind::Trash => replay_trash(root, journal, lock, &mut record, &mut stamp, &mut fault)?,
             Kind::Restore => replay_restore(root, journal, lock, &mut record, &mut stamp, &mut fault)?,
+            Kind::Purge => replay_purge(root, journal, lock, &mut record, &mut stamp, &mut fault)?,
         }
         lock.check()?;
         ensure_intent(journal, &stamp)?;
         // Only expose a stable catalog after the final state is recognized.
         let catalog = super::Catalog::scan(root)?;
         catalog.ensure_writable()?;
-        let note = catalog.notes.get(&record.note).ok_or_else(blocked)?;
-        let expected = match record.kind {
-            Kind::Trash => NoteLocation::Trash,
-            Kind::Restore => NoteLocation::Active(*record.folder_path.last().ok_or_else(blocked)?),
-        };
-        if note.location != expected || note.stamp.identity != record.note_file.identity
-            || Some(note.stamp.revision) != record.note_file.revision
-        {
-            return Err(blocked());
+        if record.kind == Kind::Purge {
+            if catalog.notes.contains_key(&record.note) {
+                return Err(blocked());
+            }
+        } else {
+            let note = catalog.notes.get(&record.note).ok_or_else(blocked)?;
+            let expected = if record.kind == Kind::Trash {
+                NoteLocation::Trash
+            } else {
+                NoteLocation::Active(*record.folder_path.last().ok_or_else(blocked)?)
+            };
+            if note.location != expected || note.stamp.identity != record.note_file.identity
+                || Some(note.stamp.revision) != record.note_file.revision
+            {
+                return Err(blocked());
+            }
         }
         remove_verified(journal, &Name::new(INTENT)?, &stamp)?;
         fault(Point::JournalRemove).map_err(io_error)?;
@@ -493,17 +608,16 @@ pub(super) fn recover(root: &Dir, journal: &Dir, lock: &StableLock) -> Result<()
     Ok(())
 }
 
-fn start(
+fn start_operation(
     library: &mut LockedLibrary,
     record: Record,
     mut fault: impl FnMut(Point) -> io::Result<()>,
-) -> Result<VersionedNote, CoreError> {
+) -> Result<(), CoreError> {
     let dir = journal(&library.root)?;
     if pending(&dir)? {
         return Err(blocked());
     }
     library.check_lock()?;
-    let id = record.note;
     let op = record.op;
     let stamp = publish(&dir, &Name::new(INTENT)?, &record.bytes()?, WriteExpectation::NoReplace)?;
     fault(Point::Intent).map_err(io_error).map_err(|error| {
@@ -512,7 +626,12 @@ fn start(
         error
     })?;
     replay(&library.root, &dir, &library.lock, record, stamp, fault)?;
-    library.scan_committed().map_err(uncertain)?;
+    library.scan_committed().map_err(uncertain)
+}
+
+fn start(library: &mut LockedLibrary, record: Record, fault: impl FnMut(Point) -> io::Result<()>) -> Result<VersionedNote, CoreError> {
+    let id = record.note;
+    start_operation(library, record, fault)?;
     library.catalog.notes.get(&id).ok_or_else(blocked).and_then(|record| record.read(id)).map_err(uncertain)
 }
 
@@ -623,6 +742,57 @@ pub(crate) fn restore_note(
     start(library, record, fault).map(|note| (note, fallback))
 }
 
+pub(crate) fn purge_note(
+    library: &mut LockedLibrary,
+    id: NoteId,
+    expected: &NoteVersion,
+    fault: impl FnMut(Point) -> io::Result<()>,
+) -> Result<(), CoreError> {
+    library.scan_committed()?;
+    library.catalog.ensure_writable()?;
+    let note = library.catalog.notes.get(&id).ok_or_else(|| failure(ErrorCode::NotFound))?;
+    if &note.version != expected {
+        return Err(failure(ErrorCode::RevisionConflict));
+    }
+    if note.location != NoteLocation::Trash {
+        return Err(failure(ErrorCode::WrongLocation));
+    }
+    no_owned_assets(&library.root, id)?;
+    let manifest = note.trash.as_ref().ok_or_else(blocked)?;
+    let trash = library.root.child(&Name::new("trash")?)?;
+    let entry = trash.child(&Name::new(id.to_string())?)?;
+    if entry.identity() != note.directory.identity() {
+        return Err(blocked());
+    }
+    super::only_names(&entry, &["entry.toml", "note.md"])?;
+    let file = required(&entry, &Name::new("note.md")?)?;
+    let manifest_file = required(&entry, &Name::new("entry.toml")?)?;
+    if file.stamp != note.stamp || note.trash_stamp.as_ref() != Some(&manifest_file.stamp) {
+        return Err(failure(ErrorCode::RevisionConflict));
+    }
+    NoteDocument::parse(&file.bytes, id)?;
+    TrashManifest::parse(&manifest_file.bytes, id)?;
+    // Anchor the unchanged protected default directory as an additional
+    // root-layout check. Purge never writes to this folder.
+    let folder = &library.catalog.folders.get(&library.catalog.manifest.default_folder_id)
+        .ok_or_else(blocked)?.directory;
+    let record = Record {
+        kind: Kind::Purge,
+        op: OperationId::generate()?,
+        origin: Origin::capture(&library.root)?,
+        library: library.catalog.manifest.id,
+        note: id,
+        folder_path: folder_path(&library.root, folder)?,
+        folder: Evidence::directory(folder),
+        trash: Evidence::directory(&trash),
+        note_file: Evidence::file(&file),
+        entry: Some(EntryEvidence { directory: Evidence::directory(&entry), manifest: Evidence::file(&manifest_file) }),
+        deleted_at: manifest.deleted_at,
+        progress: 0,
+    };
+    start_operation(library, record, fault)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,7 +831,7 @@ mod tests {
             let document = NoteDocument::create(id, now(), BODY).unwrap();
             publish(folder, &Name::new(format!("{id}.md")).unwrap(), document.original(), WriteExpectation::NoReplace).unwrap();
             library.scan_committed().unwrap();
-            if kind == Kind::Restore {
+            if kind != Kind::Trash {
                 let expected = library.catalog.notes[&id].version.clone();
                 trash_note(&mut library, id, &expected, now(), |_| Ok(())).unwrap();
             }
@@ -709,15 +879,16 @@ mod tests {
         } else {
             let library = open_existing(&root).unwrap();
             library.catalog.ensure_writable().unwrap();
-            let record = &library.catalog.notes[&id];
-            let note = record.read(id).unwrap();
-            assert_eq!(note.note.body, BODY);
-            assert_eq!(note.note.revision, NoteDocument::create(id, now(), BODY).unwrap().revision);
-            let expected = match kind {
-                Kind::Trash => NoteLocation::Trash,
-                Kind::Restore => NoteLocation::Active(library.catalog.manifest.default_folder_id),
-            };
-            assert_eq!(note.note.location, expected);
+            if kind == Kind::Purge {
+                assert!(!library.catalog.notes.contains_key(&id));
+            } else {
+                let record = &library.catalog.notes[&id];
+                let note = record.read(id).unwrap();
+                assert_eq!(note.note.body, BODY);
+                assert_eq!(note.note.revision, NoteDocument::create(id, now(), BODY).unwrap().revision);
+                let expected = if kind == Kind::Trash { NoteLocation::Trash } else { NoteLocation::Active(library.catalog.manifest.default_folder_id) };
+                assert_eq!(note.note.location, expected);
+            }
             assert!(journal(&root).unwrap().names().unwrap().is_empty());
         }
         eprintln!("CORE008 {} SIGKILL/restart verified at {point:?}", kind.text());
@@ -730,6 +901,13 @@ mod tests {
         }
         for point in [Point::Intent, Point::NoteMove, Point::NoteProgress, Point::ManifestRemove, Point::ManifestProgress, Point::DirectoryRemove, Point::DirectoryProgress, Point::JournalRemove] {
             kill_at(Kind::Restore, point);
+        }
+    }
+
+    #[test]
+    fn purge_process_kill_boundaries() {
+        for point in [Point::Intent, Point::EntryStage, Point::EntryStageProgress, Point::NoteRemove, Point::NoteRemoveProgress, Point::ManifestRemove, Point::ManifestProgress, Point::DirectoryRemove, Point::DirectoryProgress, Point::JournalRemove] {
+            kill_at(Kind::Purge, point);
         }
     }
 
@@ -756,6 +934,7 @@ mod tests {
         match env::var("RS_NOTES_DESTRUCTIVE_CRASH_KIND").unwrap().as_str() {
             "trash-note" => { trash_note(&mut library, id, &expected, now(), fault).unwrap(); }
             "restore-note" => { restore_note(&mut library, id, &expected, fault).unwrap(); }
+            "purge-note" => { purge_note(&mut library, id, &expected, fault).unwrap(); }
             _ => panic!("invalid synthetic kind"),
         }
         panic!("crash point not reached");
@@ -781,4 +960,29 @@ mod tests {
         assert_eq!(stdfs::read(&name).unwrap(), b"external");
         assert!(entry.join("note.md").exists());
     }
+    #[test]
+    fn purge_refuses_unknown_files_assets_and_active_note() {
+        let fixture = Fixture::new();
+        let id = fixture.prepare(Kind::Purge);
+        let root = fixture.root();
+        let mut library = open_existing(&root).unwrap();
+        let version = library.catalog.notes[&id].version.clone();
+        let entry = root.native_path().join("trash").join(id.to_string());
+        let extra = entry.join("unknown.txt");
+        stdfs::write(&extra, b"keep").unwrap();
+        assert!(purge_note(&mut library, id, &version, |_| Ok(())).is_err());
+        assert_eq!(stdfs::read(&extra).unwrap(), b"keep");
+        stdfs::remove_file(&extra).unwrap();
+        let assets = root.native_path().join("attachments").join(id.to_string());
+        stdfs::create_dir_all(&assets).unwrap();
+        stdfs::write(assets.join("unknown"), b"asset").unwrap();
+        assert!(purge_note(&mut library, id, &version, |_| Ok(())).is_err());
+        assert_eq!(stdfs::read(assets.join("unknown")).unwrap(), b"asset");
+        stdfs::remove_file(assets.join("unknown")).unwrap();
+        stdfs::remove_dir(&assets).unwrap();
+        let restored = restore_note(&mut library, id, &version, |_| Ok(())).unwrap().0;
+        assert!(purge_note(&mut library, id, &restored.version, |_| Ok(())).is_err());
+        assert_eq!(library.catalog.notes[&id].read(id).unwrap().note.body, BODY);
+    }
+
 }

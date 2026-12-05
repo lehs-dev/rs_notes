@@ -125,6 +125,7 @@ pub(crate) trait StoragePort {
         id: NoteId,
         expected: &NoteVersion,
     ) -> Result<RestoreReceipt, CoreError>;
+    fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<(), CoreError>;
     fn read_settings(&self) -> Result<AppSettings, CoreError>;
     fn write_settings(&mut self, settings: &AppSettings) -> Result<(), CoreError>;
     fn save_recovery(

@@ -706,6 +706,14 @@ impl Lifecycle {
         Ok(receipt)
     }
 
+    /// Only the confirmed or expiry-validated executor may call this.
+    pub(crate) fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<MutationReceipt<()>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let outcome = self.storage.purge_note(id, expected);
+        self.mutation_result(outcome)?;
+        Ok(self.finish((), next, true))
+    }
+
     pub(crate) fn save_recovery(
         &mut self,
         draft: &DraftSnapshot,

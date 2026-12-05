@@ -604,6 +604,10 @@ mod fake_storage {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
+        fn purge_note(&mut self, _: NoteId, _: &NoteVersion) -> Result<(), CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
         fn read_settings(&self) -> Result<AppSettings, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
@@ -866,4 +870,34 @@ fn trash_restore_preserves_note_and_updates_index_without_overwrite() {
     let current = service.read_note(note.note.id, NoteLocationKind::Trash).unwrap();
     assert_ne!(current.version, trashed.version);
     assert_eq!(current.note.revision, note.note.revision);
+}
+
+#[test]
+fn failed_recovery_cleanup_warns_but_does_not_undo_durable_save() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let opened = service.open(&fixture.0.join("library"), OpenMode::CreateEmpty, now()).unwrap();
+    let note = service.create_note(opened.value.default_folder_id, "base", now()).unwrap().value;
+    let draft = DraftSnapshot {
+        library_id: opened.value.id,
+        note_id: note.note.id,
+        session_id: EditorSessionId::generate().unwrap(),
+        expected: note.version.clone(),
+        generation: DraftGeneration::new(3),
+        body: "durable".into(),
+        captured_at: now(),
+    };
+    let snapshot = service.save_recovery(&draft, None).unwrap();
+    let record = fixture.0.join("state/recovery").join(draft.library_id.to_string()).join(draft.note_id.to_string()).join(format!("{}.toml", snapshot.key.recovery_id));
+    let changed = format!("{}\n# synthetic external change\n", fs::read_to_string(&record).unwrap());
+    fs::write(&record, &changed).unwrap();
+    let mut request = save(&note, &draft.body);
+    request.session_id = draft.session_id;
+    request.generation = draft.generation;
+    request.recovery_id = Some(snapshot.key.recovery_id);
+    let receipt = service.save_body(request, now()).unwrap();
+    assert!(receipt.value.changed);
+    assert!(receipt.warnings.iter().any(|warning| warning.code == WarningCode::RecoverySnapshotFailed));
+    assert_eq!(service.read_note(note.note.id, NoteLocationKind::Active).unwrap().note.body, draft.body);
+    assert_eq!(fs::read_to_string(&record).unwrap(), changed);
 }
