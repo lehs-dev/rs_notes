@@ -34,6 +34,8 @@ use rustix::fs::{self, AtFlags, OFlags};
 use std::io;
 use toml::{Table, Value};
 
+pub(crate) mod batch;
+
 const INTENT: &str = "destructive.intent";
 const STAGE_PREFIX: &str = "destructive-";
 
@@ -77,6 +79,7 @@ impl EntryEvidence {
     }
 }
 
+#[derive(Clone)]
 struct Record {
     kind: Kind,
     op: OperationId,
@@ -267,7 +270,7 @@ fn load(dir: &Dir) -> Result<Option<(Record, FileStamp)>, CoreError> {
 }
 
 pub(super) fn pending(dir: &Dir) -> Result<bool, CoreError> {
-    Ok(load(dir)?.is_some())
+    Ok(load(dir)?.is_some() || batch::pending(dir)?)
 }
 
 fn open_folder(root: &Dir, path: &[FolderId]) -> Result<Dir, CoreError> {
@@ -700,13 +703,14 @@ fn replay_purge(
     Ok(())
 }
 
-fn replay(
+fn replay_with_completion(
     root: &Dir,
     journal: &Dir,
     lock: &StableLock,
     mut record: Record,
     mut stamp: FileStamp,
     mut fault: impl FnMut(Point) -> io::Result<()>,
+    before_remove: impl FnOnce() -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
     let result = (|| {
         match record.kind {
@@ -739,6 +743,7 @@ fn replay(
                 return Err(blocked());
             }
         }
+        before_remove()?;
         remove_verified(journal, &Name::new(INTENT)?, &stamp)?;
         fault(Point::JournalRemove).map_err(io_error)?;
         lock.check()?;
@@ -751,7 +756,14 @@ fn replay(
     })
 }
 
+fn replay(root: &Dir, journal: &Dir, lock: &StableLock, record: Record, stamp: FileStamp, fault: impl FnMut(Point) -> io::Result<()>) -> Result<(), CoreError> {
+    replay_with_completion(root, journal, lock, record, stamp, fault, || Ok(()))
+}
+
 pub(super) fn recover(root: &Dir, journal: &Dir, lock: &StableLock) -> Result<(), CoreError> {
+    if batch::pending(journal)? {
+        return batch::recover(root, journal, lock);
+    }
     if let Some((record, stamp)) = load(journal)? {
         replay(root, journal, lock, record, stamp, |_| Ok(()))?;
     }
@@ -800,15 +812,12 @@ fn start(
         .map_err(uncertain)
 }
 
-pub(crate) fn trash_note(
-    library: &mut LockedLibrary,
+fn prepare_trash(
+    library: &LockedLibrary,
     id: NoteId,
     expected: &NoteVersion,
     now: Timestamp,
-    fault: impl FnMut(Point) -> io::Result<()>,
-) -> Result<VersionedNote, CoreError> {
-    library.scan_committed()?;
-    library.catalog.ensure_writable()?;
+) -> Result<Record, CoreError> {
     let note = library
         .catalog
         .notes
@@ -833,7 +842,7 @@ pub(crate) fn trash_note(
     if trash.entry(&Name::new(id.to_string())?)?.is_some() {
         return Err(failure(ErrorCode::NameCollision));
     }
-    let record = Record {
+    Ok(Record {
         kind: Kind::Trash,
         op: OperationId::generate()?,
         origin: Origin::capture(&library.root)?,
@@ -846,7 +855,13 @@ pub(crate) fn trash_note(
         entry: None,
         deleted_at: now.to_rfc3339().parse().map_err(|_| invalid())?,
         progress: 0,
-    };
+    })
+}
+
+pub(crate) fn trash_note(library: &mut LockedLibrary, id: NoteId, expected: &NoteVersion, now: Timestamp, fault: impl FnMut(Point) -> io::Result<()>) -> Result<VersionedNote, CoreError> {
+    library.scan_committed()?;
+    library.catalog.ensure_writable()?;
+    let record = prepare_trash(library, id, expected, now)?;
     start(library, record, fault)
 }
 
@@ -929,14 +944,11 @@ pub(crate) fn restore_note(
     start(library, record, fault).map(|note| (note, fallback))
 }
 
-pub(crate) fn purge_note(
-    library: &mut LockedLibrary,
+fn prepare_purge(
+    library: &LockedLibrary,
     id: NoteId,
     expected: &NoteVersion,
-    fault: impl FnMut(Point) -> io::Result<()>,
-) -> Result<(), CoreError> {
-    library.scan_committed()?;
-    library.catalog.ensure_writable()?;
+) -> Result<Record, CoreError> {
     let note = library
         .catalog
         .notes
@@ -971,7 +983,7 @@ pub(crate) fn purge_note(
         .get(&library.catalog.manifest.default_folder_id)
         .ok_or_else(blocked)?
         .directory;
-    let record = Record {
+    Ok(Record {
         kind: Kind::Purge,
         op: OperationId::generate()?,
         origin: Origin::capture(&library.root)?,
@@ -987,7 +999,13 @@ pub(crate) fn purge_note(
         }),
         deleted_at: manifest.deleted_at,
         progress: 0,
-    };
+    })
+}
+
+pub(crate) fn purge_note(library: &mut LockedLibrary, id: NoteId, expected: &NoteVersion, fault: impl FnMut(Point) -> io::Result<()>) -> Result<(), CoreError> {
+    library.scan_committed()?;
+    library.catalog.ensure_writable()?;
+    let record = prepare_purge(library, id, expected)?;
     start_operation(library, record, fault)
 }
 

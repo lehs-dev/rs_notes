@@ -4,9 +4,9 @@
 //! Destructive plans/cleanup and runtime admission are downstream tasks.
 
 use crate::api::{
-    AppSettings, CoreError, DraftGeneration, DraftSnapshot, ExportReceipt, FolderId, FolderInfo,
+    AffectedVersion, AppSettings, CoreError, DraftGeneration, DraftSnapshot, ExportReceipt, FolderId, FolderInfo,
     FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue, NoteId, NoteLocation,
-    NoteVersion, OpenMode, RecoveryDraft, RecoveryId, RecoveryKey, RecoverySummary,
+    NoteVersion, OpenMode, OperationReport, RecoveryDraft, RecoveryId, RecoveryKey, RecoverySummary,
     RecoveryVersion, RestoreReceipt, Revision, Timestamp, VersionedNote,
 };
 use std::path::{Path, PathBuf};
@@ -58,6 +58,13 @@ pub(crate) struct ExportObservation {
 pub(crate) enum ExportAuthorization {
     NoReplace,
     Confirmed(ExportObservation),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BatchAction {
+    DeleteFolder(FolderId),
+    EmptyTrash,
+    Expired,
 }
 
 pub(crate) trait StoragePort {
@@ -133,6 +140,7 @@ pub(crate) trait StoragePort {
         expected: &NoteVersion,
     ) -> Result<RestoreReceipt, CoreError>;
     fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<(), CoreError>;
+    fn execute_batch(&mut self, action: BatchAction, affected: &[AffectedVersion], now: Timestamp) -> Result<OperationReport, CoreError>;
     fn read_settings(&self) -> Result<AppSettings, CoreError>;
     fn write_settings(&mut self, settings: &AppSettings) -> Result<(), CoreError>;
     fn save_recovery(

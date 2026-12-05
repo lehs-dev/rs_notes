@@ -609,6 +609,10 @@ mod fake_storage {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
+        fn execute_batch(&mut self, _: crate::ports::storage::BatchAction, _: &[AffectedVersion], _: Timestamp) -> Result<OperationReport, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
         fn read_settings(&self) -> Result<AppSettings, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }

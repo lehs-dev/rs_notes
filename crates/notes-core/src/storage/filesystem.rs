@@ -18,14 +18,14 @@ use super::{
 };
 use crate::{
     api::{
-        AppSettings, CoreError, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportReceipt,
+        AffectedVersion, AppSettings, CoreError, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportReceipt,
         FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue,
-        NoteId, NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft, RecoveryId,
+        NoteId, NoteLocation, NoteVersion, OpenMode, OperationId, OperationReport, RecoveryDraft, RecoveryId,
         RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt, Revision, Timestamp,
         VersionedNote, validate_body,
     },
     ports::storage::{
-        ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort, TrashMetadata,
+        BatchAction, ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort, TrashMetadata,
     },
 };
 use rustix::fs::{self, OFlags};
@@ -659,6 +659,10 @@ impl StoragePort for FilesystemStorage {
 
     fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<(), CoreError> {
         destructive::purge_note(self.active_mut()?, id, expected, |_| Ok(()))
+    }
+
+    fn execute_batch(&mut self, action: BatchAction, affected: &[AffectedVersion], now: Timestamp) -> Result<OperationReport, CoreError> {
+        destructive::batch::execute(self.active_mut()?, action, affected, now, |_| Ok(()))
     }
 
     fn read_settings(&self) -> Result<AppSettings, CoreError> {
