@@ -13,7 +13,7 @@ use crate::{
         NoteSummary, NoteVersion, OpenMode, OperationState, ProjectionGeneration, RecoveryDraft,
         RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, SaveBodyReceipt,
         SaveBodyRequest, SearchQuery, SearchResults, SettingsPatch, SortDirection, SortField,
-        SortSpec, Timestamp, validate_body, VersionedNote, WarningCode,
+        SortSpec, Timestamp, VersionedNote, WarningCode, validate_body,
     },
     markdown::{self, DerivedText},
     ports::{
