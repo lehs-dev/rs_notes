@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native projection boundary. The displayed buffer is not the save source.
 
-pub(crate) mod intent;
 pub(crate) mod anchors;
+pub(crate) mod intent;
 pub(crate) mod paste;
 
 use gtk::prelude::*;
@@ -104,17 +104,27 @@ struct PaintMap {
 
 impl PaintMap {
     fn new(snapshot: &EditorSnapshot) -> Self {
-        let mut spans = snapshot.projection.iter().flat_map(|projection| projection.mapping.iter().filter_map(|entry| {
-            match entry.representation {
-                SourceRepresentation::Source(source) => Some((source, entry.visible)),
-                _ => None,
-            }
-        })).collect::<Vec<_>>();
+        let mut spans = snapshot
+            .projection
+            .iter()
+            .flat_map(|projection| {
+                projection
+                    .mapping
+                    .iter()
+                    .filter_map(|entry| match entry.representation {
+                        SourceRepresentation::Source(source) => Some((source, entry.visible)),
+                        _ => None,
+                    })
+            })
+            .collect::<Vec<_>>();
         spans.sort_by_key(|(source, _)| (source.start, source.end));
         Self {
             spans,
-            boundaries: visible(snapshot).char_indices().map(|(offset, _)| offset)
-                .chain(std::iter::once(visible(snapshot).len())).collect(),
+            boundaries: visible(snapshot)
+                .char_indices()
+                .map(|(offset, _)| offset)
+                .chain(std::iter::once(visible(snapshot).len()))
+                .collect(),
         }
     }
 
@@ -123,8 +133,12 @@ impl PaintMap {
     }
 
     fn visible_spans(&self, range: ByteRange) -> impl Iterator<Item = ByteRange> + '_ {
-        let start = self.spans.partition_point(|(source, _)| source.start < range.start);
-        self.spans[start..].iter().take_while(move |(source, _)| source.start < range.end)
+        let start = self
+            .spans
+            .partition_point(|(source, _)| source.start < range.start);
+        self.spans[start..]
+            .iter()
+            .take_while(move |(source, _)| source.start < range.end)
             .filter_map(move |(source, visible)| (source.end <= range.end).then_some(*visible))
     }
 
@@ -132,7 +146,11 @@ impl PaintMap {
         let tag = tag(buffer, name);
         for span in self.visible_spans(range) {
             if let (Some(start), Some(end)) = (self.char_at(span.start), self.char_at(span.end)) {
-                buffer.apply_tag(&tag, &buffer.iter_at_offset(start), &buffer.iter_at_offset(end));
+                buffer.apply_tag(
+                    &tag,
+                    &buffer.iter_at_offset(start),
+                    &buffer.iter_at_offset(end),
+                );
             }
         }
     }
@@ -151,21 +169,34 @@ impl PaintMap {
                 NodeKind::Opaque => Some("rs-protected"),
                 _ => None,
             };
-            if let Some(name) = name { self.paint(buffer, node.source, name); }
+            if let Some(name) = name {
+                self.paint(buffer, node.source, name);
+            }
             self.nodes(buffer, &node.children);
         }
     }
 }
 
-pub(crate) fn task_at(snapshot: &EditorSnapshot, offset: i32) -> Option<notes_core::editor::NodeId> {
+pub(crate) fn task_at(
+    snapshot: &EditorSnapshot,
+    offset: i32,
+) -> Option<notes_core::editor::NodeId> {
     let position = char_byte(visible(snapshot), offset)?;
     let projection = snapshot.projection.as_ref()?;
     let map = PaintMap::new(snapshot);
-    fn walk(nodes: &[DocumentNode], map: &PaintMap, position: usize) -> Option<notes_core::editor::NodeId> {
+    fn walk(
+        nodes: &[DocumentNode],
+        map: &PaintMap,
+        position: usize,
+    ) -> Option<notes_core::editor::NodeId> {
         for node in nodes {
-            if let Some(id) = walk(&node.children, map, position) { return Some(id); }
+            if let Some(id) = walk(&node.children, map, position) {
+                return Some(id);
+            }
             if matches!(node.kind, NodeKind::ListItem { task: Some(_) })
-                && map.visible_spans(node.source).any(|span| span.start <= position && position < span.end)
+                && map
+                    .visible_spans(node.source)
+                    .any(|span| span.start <= position && position < span.end)
             {
                 return Some(node.id);
             }
@@ -175,14 +206,21 @@ pub(crate) fn task_at(snapshot: &EditorSnapshot, offset: i32) -> Option<notes_co
     walk(&projection.blocks, &map, position)
 }
 
-pub(crate) fn copy_payload(clipboard: &gtk::gdk::Clipboard, payload: notes_core::editor::ClipboardPayload, markdown_only: bool) -> Result<(), gtk::glib::BoolError> {
+pub(crate) fn copy_payload(
+    clipboard: &gtk::gdk::Clipboard,
+    payload: notes_core::editor::ClipboardPayload,
+    markdown_only: bool,
+) -> Result<(), gtk::glib::BoolError> {
     if markdown_only {
         clipboard.set_text(&payload.markdown.unwrap_or(payload.plain));
         return Ok(());
     }
     let plain = gtk::gdk::ContentProvider::for_value(&payload.plain.to_value());
     if let Some(markdown) = payload.markdown {
-        let md = gtk::gdk::ContentProvider::for_bytes("text/markdown", &gtk::glib::Bytes::from_owned(markdown.into_bytes()));
+        let md = gtk::gdk::ContentProvider::for_bytes(
+            "text/markdown",
+            &gtk::glib::Bytes::from_owned(markdown.into_bytes()),
+        );
         clipboard.set_content(Some(&gtk::gdk::ContentProvider::new_union(&[plain, md])))
     } else {
         clipboard.set_content(Some(&plain))
@@ -266,11 +304,17 @@ mod tests {
     }
     #[test]
     fn task_lookup_uses_current_projected_node_identity() {
-        let session = EditorSession::open("- [ ] đầu\n- [x] cuối\n".into(), EditorMode::Rich).ok().unwrap();
+        let session = EditorSession::open("- [ ] đầu\n- [x] cuối\n".into(), EditorMode::Rich)
+            .ok()
+            .unwrap();
         let snapshot = session.snapshot();
         let first = byte_char(visible(&snapshot), visible(&snapshot).find("đầu").unwrap()).unwrap();
-        let second = byte_char(visible(&snapshot), visible(&snapshot).find("cuối").unwrap()).unwrap();
-        assert_ne!(task_at(&snapshot, first).unwrap(), task_at(&snapshot, second).unwrap());
+        let second =
+            byte_char(visible(&snapshot), visible(&snapshot).find("cuối").unwrap()).unwrap();
+        assert_ne!(
+            task_at(&snapshot, first).unwrap(),
+            task_at(&snapshot, second).unwrap()
+        );
         assert!(task_at(&snapshot, -1).is_none());
     }
 
@@ -285,7 +329,9 @@ mod tests {
         let buffer = view.buffer();
         buffer.set_enable_undo(false);
         let original = "# Tiếng Việt\r\n\r\n**đ😀** and *italic*\r\n";
-        let mut session = EditorSession::open(original.into(), EditorMode::Rich).ok().unwrap();
+        let mut session = EditorSession::open(original.into(), EditorMode::Rich)
+            .ok()
+            .unwrap();
         let initial = session.snapshot();
         assert!(render(&buffer, &initial));
         let text = visible(&initial);
@@ -299,36 +345,71 @@ mod tests {
         assert_eq!(copied.plain, "đ😀");
         assert_eq!(copied.markdown.as_deref(), Some("**đ😀**"));
         copy_payload(&view.clipboard(), copied, false).unwrap();
-        assert!(view.clipboard().formats().contain_mime_type("text/markdown"));
-        let receipt = session.apply(EditRequest {
-            expected_generation: initial.generation,
-            expected_projection: initial.projection.as_ref().map(|p| p.generation),
-            selection: selected,
-            operation: EditOperation::InsertText { text: "ệ😀".into() },
-        }).ok().unwrap();
+        assert!(
+            view.clipboard()
+                .formats()
+                .contain_mime_type("text/markdown")
+        );
+        let receipt = session
+            .apply(EditRequest {
+                expected_generation: initial.generation,
+                expected_projection: initial.projection.as_ref().map(|p| p.generation),
+                selection: selected,
+                operation: EditOperation::InsertText {
+                    text: "ệ😀".into()
+                },
+            })
+            .ok()
+            .unwrap();
         assert!(receipt.changed && render(&buffer, &receipt.snapshot));
         assert!(render(&buffer, &session.undo().ok().unwrap().snapshot));
         assert_eq!(session.snapshot().body, original);
         let source = session.set_mode(EditorMode::Source).ok().unwrap().snapshot;
         assert!(render(&buffer, &source));
-        assert_eq!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).as_str(), original);
-        assert!(render(&buffer, &session.set_mode(EditorMode::Rich).ok().unwrap().snapshot));
+        assert_eq!(
+            buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                .as_str(),
+            original
+        );
+        assert!(render(
+            &buffer,
+            &session.set_mode(EditorMode::Rich).ok().unwrap().snapshot
+        ));
         assert_eq!(session.snapshot().body, original);
-        let task_session = EditorSession::open("- [ ] first\n- [x] second\n".into(), EditorMode::Rich).ok().unwrap();
+        let task_session =
+            EditorSession::open("- [ ] first\n- [x] second\n".into(), EditorMode::Rich)
+                .ok()
+                .unwrap();
         let snapshot = task_session.snapshot();
         assert!(render(&buffer, &snapshot));
         let mut anchors = anchors::Anchors::default();
         let received = std::rc::Rc::new(std::cell::Cell::new(0));
         let count = received.clone();
-        assert!(anchors.install(&view, &snapshot, None, move |_| count.set(count.get()+1)));
-        assert_eq!(buffer.char_count(), visible(&snapshot).chars().count() as i32 + 2);
-        assert_eq!(anchors.logical(&buffer, buffer.char_count()), Some(visible(&snapshot).chars().count() as i32));
+        assert!(anchors.install(&view, &snapshot, None, move |_| count.set(count.get() + 1)));
+        assert_eq!(
+            buffer.char_count(),
+            visible(&snapshot).chars().count() as i32 + 2
+        );
+        assert_eq!(
+            anchors.logical(&buffer, buffer.char_count()),
+            Some(visible(&snapshot).chars().count() as i32)
+        );
         assert!(anchors.deletion(&buffer, 0, buffer.char_count()).is_none());
         anchors.clear(&buffer);
-        assert_eq!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).as_str(), visible(&snapshot));
-        assert_eq!(buffer.char_count(), visible(&snapshot).chars().count() as i32);
+        assert_eq!(
+            buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                .as_str(),
+            visible(&snapshot)
+        );
+        assert_eq!(
+            buffer.char_count(),
+            visible(&snapshot).chars().count() as i32
+        );
         assert_eq!(received.get(), 0);
-        eprintln!("CORE012 native buffer tags, Unicode selection, history, clipboard MIME and no-edit source roundtrip verified");
+        eprintln!(
+            "CORE012 native buffer tags, Unicode selection, history, clipboard MIME and no-edit source roundtrip verified"
+        );
     }
-
 }

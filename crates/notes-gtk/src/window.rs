@@ -144,7 +144,11 @@ impl Shell {
     }
 
     fn request_quit(&mut self) {
-        if self.rejected_input.is_some() || self.render_pending || self.native_action != 0 || self.paste_pending {
+        if self.rejected_input.is_some()
+            || self.render_pending
+            || self.native_action != 0
+            || self.paste_pending
+        {
             self.tell(&tr("Resolve pending editor input before leaving."));
             return;
         }
@@ -370,36 +374,68 @@ impl Shell {
             let session = draft.session();
             let weak = self.weak.clone();
             let rendered = crate::editor::render(&buffer, &snapshot);
-            !rendered || !self.anchors.install(&self.text, &snapshot, focus, move |action| {
-                if let Some(shell) = weak.upgrade() && let Ok(mut shell) = shell.try_borrow_mut() {
-                    shell.toggle_anchor(session, action);
-                }
-            })
+            !rendered
+                || !self
+                    .anchors
+                    .install(&self.text, &snapshot, focus, move |action| {
+                        if let Some(shell) = weak.upgrade()
+                            && let Ok(mut shell) = shell.try_borrow_mut()
+                        {
+                            shell.toggle_anchor(session, action);
+                        }
+                    })
         } else {
             buffer.set_text("");
             false
         };
         self.rendering.set(false);
-        if self.input_blocked { self.tell(&tr("Source projection mismatch; canonical draft retained.")); }
+        if self.input_blocked {
+            self.tell(&tr("Source projection mismatch; canonical draft retained."));
+        }
     }
 
     fn offsets(&self) -> (i32, i32) {
         let buffer = self.text.buffer();
         (
-            self.anchors.logical(&buffer, buffer.iter_at_mark(&buffer.selection_bound()).offset()).unwrap_or(-1),
-            self.anchors.logical(&buffer, buffer.cursor_position()).unwrap_or(-1),
+            self.anchors
+                .logical(
+                    &buffer,
+                    buffer.iter_at_mark(&buffer.selection_bound()).offset(),
+                )
+                .unwrap_or(-1),
+            self.anchors
+                .logical(&buffer, buffer.cursor_position())
+                .unwrap_or(-1),
         )
     }
 
-    fn toggle_anchor(&mut self, session: EditorSessionId, action: crate::editor::anchors::TaskAction) {
-        let valid = !self.preedit.get() && self.can_edit() && self.draft.as_ref().is_some_and(|draft| {
-            draft.session() == session && draft.editor_snapshot().projection.is_some_and(|p| p.generation == action.projection)
-        });
+    fn toggle_anchor(
+        &mut self,
+        session: EditorSessionId,
+        action: crate::editor::anchors::TaskAction,
+    ) {
+        let valid = !self.preedit.get()
+            && self.can_edit()
+            && self.draft.as_ref().is_some_and(|draft| {
+                draft.session() == session
+                    && draft
+                        .editor_snapshot()
+                        .projection
+                        .is_some_and(|p| p.generation == action.projection)
+            });
         if valid {
             let buffer = self.text.buffer();
             let displayed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
             if let Some(draft) = &mut self.draft
-                && draft.edit_operation(&displayed, action.offset, action.offset, EditOperation::ToggleTask { node_id: action.id }, Instant::now()).is_err()
+                && draft
+                    .edit_operation(
+                        &displayed,
+                        action.offset,
+                        action.offset,
+                        EditOperation::ToggleTask { node_id: action.id },
+                        Instant::now(),
+                    )
+                    .is_err()
             {
                 self.tell(&tr("Edit rejected; original draft retained."));
             }
@@ -415,7 +451,9 @@ impl Shell {
         gtk::glib::idle_add_local_once(move || {
             if let Some(shell) = weak.upgrade()
                 && let Ok(mut shell) = shell.try_borrow_mut()
-                && shell.render_pending && !shell.preedit.get() && shell.native_action == 0
+                && shell.render_pending
+                && !shell.preedit.get()
+                && shell.native_action == 0
             {
                 shell.render();
             }
@@ -474,15 +512,25 @@ impl Shell {
     }
 
     fn toggle_task(&mut self) {
-        if self.preedit.get() || !self.can_edit() { return; }
+        if self.preedit.get() || !self.can_edit() {
+            return;
+        }
         let (_, focus) = self.offsets();
-        let node = self.draft.as_ref().and_then(|draft| crate::editor::task_at(&draft.editor_snapshot(), focus));
-        if let Some(node_id) = node { self.edit_command(EditOperation::ToggleTask { node_id }); }
-        else { self.tell(&tr("Place the caret inside a checklist item.")); }
+        let node = self
+            .draft
+            .as_ref()
+            .and_then(|draft| crate::editor::task_at(&draft.editor_snapshot(), focus));
+        if let Some(node_id) = node {
+            self.edit_command(EditOperation::ToggleTask { node_id });
+        } else {
+            self.tell(&tr("Place the caret inside a checklist item."));
+        }
     }
 
     fn copy_selection(&self, markdown: bool) {
-        if self.render_pending || self.native_action != 0 || self.preedit.get() { return; }
+        if self.render_pending || self.native_action != 0 || self.preedit.get() {
+            return;
+        }
         let (anchor, focus) = self.offsets();
         if let Some(draft) = &self.draft
             && let Ok(payload) = draft.copy_selection(anchor, focus)
@@ -493,10 +541,21 @@ impl Shell {
     }
 
     fn paste(&mut self, mode: crate::editor::paste::PasteMode) {
-        if self.paste_pending || self.preedit.get() || self.native_action != 0 || !self.can_edit() { return; }
-        let Some(draft) = &self.draft else { return; };
+        if self.paste_pending || self.preedit.get() || self.native_action != 0 || !self.can_edit() {
+            return;
+        }
+        let Some(draft) = &self.draft else {
+            return;
+        };
         let (anchor, focus) = self.offsets();
-        let Some(ticket) = crate::editor::paste::Ticket::new(draft.session(), &draft.editor_snapshot(), anchor, focus) else { return; };
+        let Some(ticket) = crate::editor::paste::Ticket::new(
+            draft.session(),
+            &draft.editor_snapshot(),
+            anchor,
+            focus,
+        ) else {
+            return;
+        };
         let clipboard = self.text.clipboard();
         let weak = self.weak.clone();
         self.paste_pending = true;
@@ -506,14 +565,32 @@ impl Shell {
                 let mut shell = shell.borrow_mut();
                 shell.paste_pending = false;
                 let (anchor, focus) = shell.offsets();
-                let valid = !shell.preedit.get() && shell.native_action == 0 && shell.can_edit()
-                    && shell.draft.as_ref().is_some_and(|draft| ticket.matches(draft.session(), &draft.editor_snapshot(), anchor, focus));
+                let valid = !shell.preedit.get()
+                    && shell.native_action == 0
+                    && shell.can_edit()
+                    && shell.draft.as_ref().is_some_and(|draft| {
+                        ticket.matches(draft.session(), &draft.editor_snapshot(), anchor, focus)
+                    });
                 match result {
                     Ok((text, markdown)) if valid => {
                         let buffer = shell.text.buffer();
                         let displayed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-                        let operation = if markdown { EditOperation::PasteMarkdown { text: text.clone() } } else { EditOperation::InsertText { text: text.clone() } };
-                        if shell.draft.as_mut().is_some_and(|draft| draft.edit_operation(&displayed, anchor, focus, operation, Instant::now()).is_ok()) {
+                        let operation = if markdown {
+                            EditOperation::PasteMarkdown { text: text.clone() }
+                        } else {
+                            EditOperation::InsertText { text: text.clone() }
+                        };
+                        if shell.draft.as_mut().is_some_and(|draft| {
+                            draft
+                                .edit_operation(
+                                    &displayed,
+                                    anchor,
+                                    focus,
+                                    operation,
+                                    Instant::now(),
+                                )
+                                .is_ok()
+                        }) {
                             shell.render();
                         } else {
                             shell.rejected_input = Some(text);
@@ -522,9 +599,13 @@ impl Shell {
                     }
                     Ok((text, _)) => {
                         shell.rejected_input = Some(text);
-                        shell.tell(&tr("Paste target changed; input retained for explicit copy."));
+                        shell.tell(&tr(
+                            "Paste target changed; input retained for explicit copy.",
+                        ));
                     }
-                    Err(_) => shell.tell(&tr("Clipboard read failed or exceeded 8 MiB. Nothing was pasted.")),
+                    Err(_) => shell.tell(&tr(
+                        "Clipboard read failed or exceeded 8 MiB. Nothing was pasted.",
+                    )),
                 }
             }
         });
@@ -533,32 +614,49 @@ impl Shell {
     /// GTK user actions are grouped into one candidate edit (including
     /// selection replacement). Only the pure editor can commit it.
     fn reconcile_native(&mut self) {
-        if self.rendering.get() || self.native_action != 0 { return; }
+        if self.rendering.get() || self.native_action != 0 {
+            return;
+        }
         let intent = std::mem::take(&mut self.native_intent);
         self.native_refused = false;
         let buffer = self.text.buffer();
         let candidate = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-        let Some(draft) = &mut self.draft else { return; };
+        let Some(draft) = &mut self.draft else {
+            return;
+        };
         let snapshot = draft.editor_snapshot();
         let visible = crate::editor::visible(&snapshot);
-        if candidate.as_str() == visible { return; }
-        let accepted = intent.verify(visible, &candidate).is_some_and(|(range, inserted)| {
-            let operation = if snapshot.mode == EditorMode::Source {
-                EditOperation::ReplaceSource { range, text: inserted }
-            } else if inserted.is_empty() {
-                EditOperation::DeleteSelection
-            } else if inserted == "\n" && range.start == range.end {
-                EditOperation::SplitBlock
-            } else {
-                EditOperation::InsertText { text: inserted }
-            };
-            crate::editor::byte_char(visible, range.start).zip(crate::editor::byte_char(visible, range.end)).is_some_and(|(start, end)| {
-                draft.edit_operation(visible, start, end, operation, Instant::now()).is_ok()
-            })
-        });
+        if candidate.as_str() == visible {
+            return;
+        }
+        let accepted = intent
+            .verify(visible, &candidate)
+            .is_some_and(|(range, inserted)| {
+                let operation = if snapshot.mode == EditorMode::Source {
+                    EditOperation::ReplaceSource {
+                        range,
+                        text: inserted,
+                    }
+                } else if inserted.is_empty() {
+                    EditOperation::DeleteSelection
+                } else if inserted == "\n" && range.start == range.end {
+                    EditOperation::SplitBlock
+                } else {
+                    EditOperation::InsertText { text: inserted }
+                };
+                crate::editor::byte_char(visible, range.start)
+                    .zip(crate::editor::byte_char(visible, range.end))
+                    .is_some_and(|(start, end)| {
+                        draft
+                            .edit_operation(visible, start, end, operation, Instant::now())
+                            .is_ok()
+                    })
+            });
         if !accepted {
             self.rejected_input = Some(candidate.to_string());
-            self.tell(&tr("Edit rejected; canonical draft retained. Copy rejected input before continuing."));
+            self.tell(&tr(
+                "Edit rejected; canonical draft retained. Copy rejected input before continuing.",
+            ));
         } else if snapshot.mode == EditorMode::Source && draft.body() == candidate.as_str() {
             // The native Source buffer already reflects the accepted exact
             // edit. No reset, no caret repositioning, no tag traversal.
@@ -1189,7 +1287,10 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             && let Some(shell) = weak.upgrade()
             && let Ok(mut shell) = shell.try_borrow_mut()
         {
-            if shell.native_action == 0 { shell.native_refused = false; shell.native_intent = Default::default(); }
+            if shell.native_action == 0 {
+                shell.native_refused = false;
+                shell.native_intent = Default::default();
+            }
             shell.native_action = shell.native_action.saturating_add(1);
         }
     });
@@ -1228,7 +1329,9 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
                 if let Some(offset) = shell.anchors.logical(buffer, iter.offset()) {
                     shell.native_intent.insert(offset, text);
                     true
-                } else { false }
+                } else {
+                    false
+                }
             } else {
                 if shell.render_pending || shell.rejected_input.is_some() || shell.native_refused {
                     shell
@@ -1251,15 +1354,22 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             return;
         }
         let accepted = weak.upgrade().is_some_and(|shell| {
-            let Ok(mut shell) = shell.try_borrow_mut() else { return false; };
-            if !shell.can_edit() || shell.native_refused { return false; }
-            if let Some((start, end)) = shell.anchors.deletion(buffer, start.offset(), end.offset()) {
+            let Ok(mut shell) = shell.try_borrow_mut() else {
+                return false;
+            };
+            if !shell.can_edit() || shell.native_refused {
+                return false;
+            }
+            if let Some((start, end)) = shell.anchors.deletion(buffer, start.offset(), end.offset())
+            {
                 shell.native_intent.delete(start, end);
                 true
             } else {
                 shell.native_refused = true;
                 shell.native_intent.reject();
-                shell.tell(&tr("Select task text without its checkbox, or edit in Source mode."));
+                shell.tell(&tr(
+                    "Select task text without its checkbox, or edit in Source mode.",
+                ));
                 false
             }
         });
@@ -1655,25 +1765,38 @@ pub(crate) fn present(app: &adw::Application) {
     }
     let weak = Rc::downgrade(&shell);
     toggle_task.connect_clicked(move |_| {
-        if let Some(shell) = weak.upgrade() { shell.borrow_mut().toggle_task(); }
+        if let Some(shell) = weak.upgrade() {
+            shell.borrow_mut().toggle_task();
+        }
     });
     let weak = Rc::downgrade(&shell);
     text.connect_copy_clipboard(move |view| {
-        if let Some(shell) = weak.upgrade() && let Ok(shell) = shell.try_borrow() {
+        if let Some(shell) = weak.upgrade()
+            && let Ok(shell) = shell.try_borrow()
+        {
             shell.copy_selection(false);
         }
         view.stop_signal_emission_by_name("copy-clipboard");
     });
     let weak = Rc::downgrade(&shell);
     text.connect_paste_clipboard(move |view| {
-        if let Some(shell) = weak.upgrade() && let Ok(mut shell) = shell.try_borrow_mut() {
+        if let Some(shell) = weak.upgrade()
+            && let Ok(mut shell) = shell.try_borrow_mut()
+        {
             shell.paste(crate::editor::paste::PasteMode::Standard);
         }
         view.stop_signal_emission_by_name("paste-clipboard");
     });
-    for (button, mode) in [(paste_md, crate::editor::paste::PasteMode::Markdown), (paste_plain, crate::editor::paste::PasteMode::Plain)] {
+    for (button, mode) in [
+        (paste_md, crate::editor::paste::PasteMode::Markdown),
+        (paste_plain, crate::editor::paste::PasteMode::Plain),
+    ] {
         let weak = Rc::downgrade(&shell);
-        button.connect_clicked(move |_| { if let Some(shell) = weak.upgrade() { shell.borrow_mut().paste(mode); } });
+        button.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.borrow_mut().paste(mode);
+            }
+        });
     }
     let weak = Rc::downgrade(&shell);
     copy_markdown.connect_clicked(move |_| {

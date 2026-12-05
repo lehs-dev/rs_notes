@@ -18,29 +18,46 @@ struct Edit {
 }
 
 impl NativeIntent {
-    pub(crate) fn reject(&mut self) { self.invalid = true; }
+    pub(crate) fn reject(&mut self) {
+        self.invalid = true;
+    }
 
     pub(crate) fn insert(&mut self, at: i32, text: &str) {
-        if self.invalid { return; }
+        if self.invalid {
+            return;
+        }
         if let Some(edit) = &mut self.edit {
-            let Some(relative) = at.checked_sub(edit.start).and_then(|offset| char_byte(&edit.inserted, offset)) else {
+            let Some(relative) = at
+                .checked_sub(edit.start)
+                .and_then(|offset| char_byte(&edit.inserted, offset))
+            else {
                 self.invalid = true;
                 return;
             };
             edit.inserted.insert_str(relative, text);
         } else {
-            self.edit = Some(Edit { start: at, end: at, inserted: text.to_owned() });
+            self.edit = Some(Edit {
+                start: at,
+                end: at,
+                inserted: text.to_owned(),
+            });
         }
     }
 
     pub(crate) fn delete(&mut self, start: i32, end: i32) {
-        if self.invalid { return; }
+        if self.invalid {
+            return;
+        }
         if start < 0 || end < start {
             self.invalid = true;
         } else if start == end {
             // GTK may emit an empty range; it is not an edit.
         } else if self.edit.is_none() {
-            self.edit = Some(Edit { start, end, inserted: String::new() });
+            self.edit = Some(Edit {
+                start,
+                end,
+                inserted: String::new(),
+            });
         } else {
             // Discontiguous or complex replacement: preserve the candidate,
             // but do not silently turn it into one guessed source patch.
@@ -49,11 +66,15 @@ impl NativeIntent {
     }
 
     pub(crate) fn verify(self, before: &str, candidate: &str) -> Option<(ByteRange, String)> {
-        if self.invalid { return None; }
+        if self.invalid {
+            return None;
+        }
         let edit = self.edit?;
         let start = char_byte(before, edit.start)?;
         let end = char_byte(before, edit.end)?;
-        if start > end { return None; }
+        if start > end {
+            return None;
+        }
         let suffix_start = start.checked_add(edit.inserted.len())?;
         if candidate.get(..start)? != &before[..start]
             || candidate.get(start..suffix_start)? != edit.inserted

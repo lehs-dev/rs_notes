@@ -2,9 +2,12 @@
 //! GTK object replacement characters are view-only. Logical offsets
 //! exclude anchors, and a native deletion spanning an anchor is refused.
 
-use gtk::prelude::*;
-use notes_core::{api::ProjectionGeneration, editor::{DocumentNode, EditorSnapshot, NodeId, NodeKind}};
 use super::{PaintMap, byte_char, visible};
+use gtk::prelude::*;
+use notes_core::{
+    api::ProjectionGeneration,
+    editor::{DocumentNode, EditorSnapshot, NodeId, NodeKind},
+};
 
 #[derive(Clone, Copy)]
 struct Task {
@@ -14,14 +17,25 @@ struct Task {
 }
 
 fn tasks(snapshot: &EditorSnapshot) -> Vec<Task> {
-    let Some(projection) = &snapshot.projection else { return Vec::new(); };
+    let Some(projection) = &snapshot.projection else {
+        return Vec::new();
+    };
     let map = PaintMap::new(snapshot);
     fn visit(nodes: &[DocumentNode], map: &PaintMap, tasks: &mut Vec<Task>) {
         for node in nodes {
-            if let NodeKind::ListItem { task: Some(checked) } = node.kind
-                && let Some(position) = map.visible_spans(node.source).next().and_then(|span| map.char_at(span.start))
+            if let NodeKind::ListItem {
+                task: Some(checked),
+            } = node.kind
+                && let Some(position) = map
+                    .visible_spans(node.source)
+                    .next()
+                    .and_then(|span| map.char_at(span.start))
             {
-                tasks.push(Task { id: node.id, checked, position });
+                tasks.push(Task {
+                    id: node.id,
+                    checked,
+                    position,
+                });
             }
             visit(&node.children, map, tasks);
         }
@@ -34,8 +48,11 @@ fn tasks(snapshot: &EditorSnapshot) -> Vec<Task> {
     let mut result = Vec::new();
     let mut start = 0;
     while start < tasks.len() {
-        let end = start + tasks[start..].partition_point(|task| task.position == tasks[start].position);
-        if end == start + 1 { result.push(tasks[start]); }
+        let end =
+            start + tasks[start..].partition_point(|task| task.position == tasks[start].position);
+        if end == start + 1 {
+            result.push(tasks[start]);
+        }
         start = end;
     }
     result
@@ -60,23 +77,35 @@ pub(crate) struct Anchors {
 }
 
 fn logical_offset(positions: &[i32], native: i32) -> Option<i32> {
-    if native < 0 { return None; }
+    if native < 0 {
+        return None;
+    }
     native.checked_sub(i32::try_from(positions.iter().filter(|&&p| p < native).count()).ok()?)
 }
 
 fn native_offset(positions: &[i32], logical: i32) -> Option<i32> {
-    if logical < 0 { return None; }
+    if logical < 0 {
+        return None;
+    }
     let mut actual = logical;
     for &position in positions {
-        if position <= actual { actual = actual.checked_add(1)?; } else { break; }
+        if position <= actual {
+            actual = actual.checked_add(1)?;
+        } else {
+            break;
+        }
     }
     Some(actual)
 }
 
 impl Anchors {
     fn positions(&self, buffer: &gtk::TextBuffer) -> Vec<i32> {
-        let mut positions = self.entries.iter().filter(|entry| !entry.anchor.is_deleted())
-            .map(|entry| buffer.iter_at_child_anchor(&entry.anchor).offset()).collect::<Vec<_>>();
+        let mut positions = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.anchor.is_deleted())
+            .map(|entry| buffer.iter_at_child_anchor(&entry.anchor).offset())
+            .collect::<Vec<_>>();
         positions.sort_unstable();
         positions
     }
@@ -85,16 +114,30 @@ impl Anchors {
         logical_offset(&self.positions(buffer), offset)
     }
 
-    pub(crate) fn deletion(&self, buffer: &gtk::TextBuffer, start: i32, end: i32) -> Option<(i32, i32)> {
+    pub(crate) fn deletion(
+        &self,
+        buffer: &gtk::TextBuffer,
+        start: i32,
+        end: i32,
+    ) -> Option<(i32, i32)> {
         let positions = self.positions(buffer);
-        if start > end || positions.iter().any(|&p| start <= p && p < end) { return None; }
-        Some((logical_offset(&positions, start)?, logical_offset(&positions, end)?))
+        if start > end || positions.iter().any(|&p| start <= p && p < end) {
+            return None;
+        }
+        Some((
+            logical_offset(&positions, start)?,
+            logical_offset(&positions, end)?,
+        ))
     }
 
     /// Called only under render guard. Remove object characters, never
     /// neighboring literal text. Preserve checkbox focus when possible.
     pub(crate) fn clear(&mut self, buffer: &gtk::TextBuffer) -> Option<NodeId> {
-        let focus = self.entries.iter().find(|entry| entry.button.has_focus()).map(|entry| entry.id);
+        let focus = self
+            .entries
+            .iter()
+            .find(|entry| entry.button.has_focus())
+            .map(|entry| entry.id);
         for entry in self.entries.drain(..) {
             if !entry.anchor.is_deleted() {
                 let mut start = buffer.iter_at_child_anchor(&entry.anchor);
@@ -107,8 +150,16 @@ impl Anchors {
         focus
     }
 
-    pub(crate) fn install(&mut self, view: &gtk::TextView, snapshot: &EditorSnapshot, focus: Option<NodeId>, callback: impl Fn(TaskAction) + Clone + 'static) -> bool {
-        let Some(projection) = &snapshot.projection else { return true; };
+    pub(crate) fn install(
+        &mut self,
+        view: &gtk::TextView,
+        snapshot: &EditorSnapshot,
+        focus: Option<NodeId>,
+        callback: impl Fn(TaskAction) + Clone + 'static,
+    ) -> bool {
+        let Some(projection) = &snapshot.projection else {
+            return true;
+        };
         let buffer = view.buffer();
         for task in tasks(snapshot).into_iter().rev() {
             let mut iter = buffer.iter_at_offset(task.position);
@@ -116,23 +167,45 @@ impl Anchors {
             let button = gtk::CheckButton::with_label(&crate::i18n::tr("Task"));
             button.set_active(task.checked);
             button.set_tooltip_text(Some(&crate::i18n::tr("Toggle checklist item")));
-            let action = TaskAction { projection: projection.generation, id: task.id, offset: task.position };
+            let action = TaskAction {
+                projection: projection.generation,
+                id: task.id,
+                offset: task.position,
+            };
             let callback = callback.clone();
             button.connect_toggled(move |_| callback(action));
             view.add_child_at_anchor(&button, &anchor);
-            self.entries.push(Entry { anchor, button, id: task.id });
+            self.entries.push(Entry {
+                anchor,
+                button,
+                id: task.id,
+            });
         }
         let positions = self.positions(&buffer);
         let text = visible(snapshot);
-        let Some(anchor) = byte_char(text, snapshot.selection.anchor).and_then(|offset| native_offset(&positions, offset)) else { return false; };
-        let Some(focus_offset) = byte_char(text, snapshot.selection.focus).and_then(|offset| native_offset(&positions, offset)) else { return false; };
-        buffer.select_range(&buffer.iter_at_offset(focus_offset), &buffer.iter_at_offset(anchor));
+        let Some(anchor) = byte_char(text, snapshot.selection.anchor)
+            .and_then(|offset| native_offset(&positions, offset))
+        else {
+            return false;
+        };
+        let Some(focus_offset) = byte_char(text, snapshot.selection.focus)
+            .and_then(|offset| native_offset(&positions, offset))
+        else {
+            return false;
+        };
+        buffer.select_range(
+            &buffer.iter_at_offset(focus_offset),
+            &buffer.iter_at_offset(anchor),
+        );
         if let Some(id) = focus
             && let Some(entry) = self.entries.iter().find(|entry| entry.id == id)
         {
             entry.button.grab_focus();
         }
-        buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).as_str() == text
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), true)
+            .as_str()
+            == text
     }
 }
 
