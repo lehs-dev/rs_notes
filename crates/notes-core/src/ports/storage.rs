@@ -4,7 +4,7 @@
 //! Destructive plans/cleanup and runtime admission are downstream tasks.
 
 use crate::api::{
-    AppSettings, CoreError, DraftSnapshot, FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId,
+    AppSettings, CoreError, DraftSnapshot, ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId,
     LibraryIssue, NoteId, NoteLocation, NoteVersion, OpenMode, RecoveryDraft, RecoveryId,
     RecoveryKey, RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote,
 };
@@ -43,6 +43,13 @@ pub(crate) struct ExportObservation {
     pub(crate) path: PathBuf,
     pub(crate) parent_identity: [u8; 32],
     pub(crate) existing: Option<ExistingDestination>,
+}
+
+/// Runtime validates/consumes its one-use token before producing this
+/// private authorization. Storage independently rechecks the observation.
+pub(crate) enum ExportAuthorization {
+    NoReplace,
+    Confirmed(ExportObservation),
 }
 
 pub(crate) trait StoragePort {
@@ -119,5 +126,27 @@ pub(crate) trait StoragePort {
         key: RecoveryKey,
         expected: &RecoveryVersion,
     ) -> Result<RecoveryDraft, CoreError>;
+    fn import_note(
+        &mut self,
+        source: &Path,
+        folder: FolderId,
+        id: NoteId,
+        preserve_tags: bool,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError>;
     fn inspect_export(&self, path: &Path) -> Result<ExportObservation, CoreError>;
+    fn export_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        destination: &Path,
+        include_metadata: bool,
+        authorization: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError>;
+    fn export_body(
+        &self,
+        body: &str,
+        destination: &Path,
+        authorization: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError>;
 }

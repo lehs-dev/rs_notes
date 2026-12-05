@@ -6,7 +6,7 @@
 use super::{
     atomic::{FileSnapshot, FileStamp, WriteExpectation, atomic_write, inspect, move_directory, move_file},
     codec::{manifests::FolderManifest, note::NoteDocument},
-    export_guard::inspect_direct,
+    export_guard::{self, inspect_direct},
     failure,
     journal::{LockedLibrary, initialize_empty, open_existing},
     os_error,
@@ -16,11 +16,11 @@ use super::{
 };
 use crate::{
     api::{
-        AppSettings, CoreError, DraftSnapshot, ErrorCode, FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess,
+        AppSettings, CoreError, DraftSnapshot, Effect, ErrorCode, ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess,
         LibraryId, LibraryIssue, NoteId, NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft,
-        RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote,
+        RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote, validate_body,
     },
-    ports::storage::{ExportObservation, LibraryScan, NoteHeader, StoragePort},
+    ports::storage::{ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort},
 };
 use rustix::fs::{self, OFlags};
 use std::{
@@ -314,6 +314,46 @@ fn folder_after_publication(
     })().map_err(uncertain)
 }
 
+fn publish_note(
+    active: &mut LockedLibrary,
+    folder: FolderId,
+    document: &NoteDocument,
+) -> Result<VersionedNote, CoreError> {
+    active.scan_committed()?;
+    active.catalog.ensure_writable()?;
+    let id = document.id;
+    if active.catalog.notes.contains_key(&id) {
+        return Err(failure(ErrorCode::DuplicateId));
+    }
+    let target = active.catalog.folders.get(&folder)
+        .ok_or_else(|| failure(ErrorCode::NotFound))?;
+    active.check_lock()?;
+    let stamp = atomic_write(
+        &target.directory, &Name::new(format!("{id}.md"))?,
+        document.original(), WriteExpectation::NoReplace, |_| Ok(()),
+    )?;
+    read_after_publication(active, id, &stamp)
+}
+
+/// Persist selection while both old and candidate locks are held. A
+/// prepublication failure leaves the previous selection and library intact.
+fn persist_selection(config: &Dir, path: &Path) -> Result<(), CoreError> {
+    config.require_private()?;
+    let name = Name::new("settings.toml")?;
+    let prior = private_file(config, &name)?;
+    let mut settings = prior.as_ref()
+        .map(|file| settings::parse(&file.bytes)).transpose()?.unwrap_or_default();
+    settings.active_library_path = Some(path.to_owned());
+    let bytes = settings::encode(&settings)?;
+    let expected = match prior {
+        Some(old) if old.bytes == bytes => return durable_existing(config, &name, &old.stamp),
+        Some(old) => WriteExpectation::Replace(old.stamp),
+        None => WriteExpectation::NoReplace,
+    };
+    atomic_write(config, &name, &bytes, expected, |_| Ok(()))?;
+    Ok(())
+}
+
 impl StoragePort for FilesystemStorage {
     fn open(
         &mut self,
@@ -335,15 +375,24 @@ impl StoragePort for FilesystemStorage {
                 return Err(failure(ErrorCode::InvalidPath));
             }
             active.recover_pending()?;
+            persist_selection(&self.config, &native)?;
             return Ok(scan_view(active));
         }
         // Keep the old active library and its lock until the candidate
-        // has been prepared and checked. Config publication is separate.
+        // has been prepared and checked, and the selection is durable.
         let prepared = match mode {
             OpenMode::Existing => open_existing(&root)?,
             OpenMode::CreateEmpty => initialize_empty(&root, now, |_| Ok(()))?,
         };
         prepared.check_lock()?;
+        if let Err(mut failure) = persist_selection(&self.config, &native) {
+            // Creation of a candidate library may already be durable;
+            // keep it intact and report that partial operation explicitly.
+            if mode == OpenMode::CreateEmpty && failure.effect == Effect::NoChange {
+                failure.effect = Effect::Partial;
+            }
+            return Err(failure);
+        }
         let view = scan_view(&prepared);
         self.known.insert(native);
         self.active = Some(prepared);
@@ -396,24 +445,8 @@ impl StoragePort for FilesystemStorage {
         body: &str,
         now: Timestamp,
     ) -> Result<VersionedNote, CoreError> {
-        let active = self.active_mut()?;
-        active.scan_committed()?;
-        active.catalog.ensure_writable()?;
-        if active.catalog.notes.contains_key(&id) {
-            return Err(failure(ErrorCode::DuplicateId));
-        }
-        let target = active.catalog.folders.get(&folder)
-            .ok_or_else(|| failure(ErrorCode::NotFound))?;
         let document = NoteDocument::create(id, now, body)?;
-        active.check_lock()?;
-        let stamp = atomic_write(
-            &target.directory,
-            &Name::new(format!("{id}.md"))?,
-            document.original(),
-            WriteExpectation::NoReplace,
-            |_| Ok(()),
-        )?;
-        read_after_publication(active, id, &stamp)
+        publish_note(self.active_mut()?, folder, &document)
     }
 
     fn create_folder(
@@ -649,6 +682,62 @@ impl StoragePort for FilesystemStorage {
         let origin = self.observed_origin();
         let record = self.recovery.read(key, expected)?;
         Ok(record.draft(origin.as_ref().map(|(id, origin)| (*id, origin))))
+    }
+
+    fn import_note(
+        &mut self,
+        source: &Path,
+        folder: FolderId,
+        id: NoteId,
+        preserve_tags: bool,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError> {
+        let source = normalized_absolute(source)?;
+        if source.extension().and_then(|ext| ext.to_str()) != Some("md") {
+            return Err(failure(ErrorCode::InvalidFormat));
+        }
+        let parent = Dir::open_root(source.parent().ok_or_else(|| failure(ErrorCode::InvalidPath))?)?;
+        let name = Name::new(source.file_name().ok_or_else(|| failure(ErrorCode::InvalidPath))?)?;
+        let file = inspect(&parent, &name)?.ok_or_else(|| failure(ErrorCode::NotFound))?;
+        let document = NoteDocument::imported(&file.bytes, id, now, preserve_tags)?;
+        publish_note(self.active_mut()?, folder, &document)
+    }
+
+    fn export_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        destination: &Path,
+        include_metadata: bool,
+        authorization: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError> {
+        let protected = self.protected_roots()?;
+        let active = self.active_mut()?;
+        active.scan_committed()?;
+        let record = active.catalog.notes.get(&id)
+            .ok_or_else(|| failure(ErrorCode::NotFound))?;
+        if &record.version != expected {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
+        let file = inspect(&record.directory, &record.name)?
+            .ok_or_else(|| failure(ErrorCode::RevisionConflict))?;
+        if file.stamp != record.stamp {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
+        let document = NoteDocument::parse(&file.bytes, id)?;
+        active.check_lock()?;
+        let bytes = if include_metadata { document.original() } else { document.body.as_bytes() };
+        export_guard::publish(destination, &protected, authorization, bytes, |_| Ok(()))
+    }
+
+    fn export_body(
+        &self,
+        body: &str,
+        destination: &Path,
+        authorization: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError> {
+        validate_body(body)?;
+        export_guard::publish(destination, &self.protected_roots()?, authorization, body.as_bytes(), |_| Ok(()))
     }
 
     fn inspect_export(&self, path: &Path) -> Result<ExportObservation, CoreError> {

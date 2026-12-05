@@ -5,7 +5,7 @@
 
 use crate::{
     api::{
-        AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning, Effect, ErrorCode,
+        AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning, Effect, ErrorCode, ExportReceipt, ImportItem, ImportReport, OperationState,
         FolderId, FolderInfo, FolderName, FolderVersion, IndexStatus, ListScope, MutationReceipt,
         NoteId, NoteList, NoteLocation, NoteLocationKind, NoteSummary, NoteVersion, OpenMode,
         ProjectionGeneration, RecoveryHint, SaveBodyReceipt, SaveBodyRequest, SearchQuery,
@@ -15,10 +15,10 @@ use crate::{
     markdown::{self, DerivedText},
     ports::{
         search::{IndexBinding, IndexChange, SearchIndexPort},
-        storage::{LibraryScan, StoragePort},
+        storage::{ExportAuthorization, ExportObservation, LibraryScan, StoragePort},
     },
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 fn error(code: ErrorCode) -> CoreError {
     CoreError {
@@ -411,4 +411,65 @@ impl Lifecycle {
         self.index_ok = true;
         Ok(self.index_status())
     }
+    pub(crate) fn import(
+        &mut self,
+        sources: Vec<PathBuf>,
+        folder: FolderId,
+        preserve_tags: bool,
+        now: Timestamp,
+    ) -> Result<MutationReceipt<ImportReport>, CoreError> {
+        let next = self.prepare_mutation()?;
+        if !self.view()?.scan.folders.iter().any(|item| item.id == folder) {
+            return Err(error(ErrorCode::NotFound));
+        }
+        let mut items = Vec::with_capacity(sources.len());
+        let mut changed = false;
+        let mut state = OperationState::Complete;
+        for source in sources {
+            let outcome = if state == OperationState::RecoveryRequired {
+                Err(error(ErrorCode::RecoveryRequired))
+            } else {
+                NoteId::generate().map_err(CoreError::from).and_then(|id| {
+                    self.storage.import_note(&source, folder, id, preserve_tags, now)
+                        .map(|note| note.note.id)
+                })
+            };
+            match &outcome {
+                Ok(_) => changed = true,
+                Err(failure) if failure.effect != Effect::NoChange => {
+                    state = OperationState::RecoveryRequired;
+                    changed = true;
+                }
+                Err(_) if state == OperationState::Complete => state = OperationState::Partial,
+                Err(_) => {}
+            }
+            items.push(ImportItem { source, outcome });
+        }
+        Ok(self.finish(ImportReport { state, items }, next, changed))
+    }
+
+    pub(crate) fn inspect_export(&self, path: &Path) -> Result<ExportObservation, CoreError> {
+        self.storage.inspect_export(path)
+    }
+
+    pub(crate) fn export_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        destination: &Path,
+        include_metadata: bool,
+        authorization: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError> {
+        self.storage.export_note(id, expected, destination, include_metadata, authorization)
+    }
+
+    pub(crate) fn export_body(
+        &self,
+        body: &str,
+        destination: &Path,
+        authorization: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError> {
+        self.storage.export_body(body, destination, authorization)
+    }
+
 }
