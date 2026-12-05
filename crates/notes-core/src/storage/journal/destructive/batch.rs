@@ -182,6 +182,7 @@ impl Batch {
 pub(crate) enum Point {
     Intent,
     ChildIntent,
+    Child(super::Point),
     ChildCommitted,
     ChildRemoved,
     FolderStaged,
@@ -322,16 +323,19 @@ fn run_child(root: &Dir, dir: &Dir, lock: &StableLock, batch: &mut Batch, stamp:
     let ChildRun { original, child, stamp: child_stamp, index } = run;
     if !same_child(&original, &child)? || batch.folder_phase != 0 { return Err(blocked()); }
     // Callback runs after terminal disk verification, before child removal.
-    replay_with_completion(root, dir, lock, child, child_stamp, |_| Ok(()), || {
+    // Both callbacks run synchronously and never overlap. RefCell keeps
+    // the shared injected fault seam separate from production authority.
+    let fault = std::cell::RefCell::new(fault);
+    replay_with_completion(root, dir, lock, child, child_stamp, |point| (fault.borrow_mut())(Point::Child(point)), || {
         if batch.cursor == index {
             progress(dir, batch, stamp, index + 1, 0)?;
-            fault(Point::ChildCommitted).map_err(io_error)?;
+            (fault.borrow_mut())(Point::ChildCommitted).map_err(io_error)?;
         } else if batch.cursor != index + 1 {
             return Err(blocked());
         }
         Ok(())
     })?;
-    fault(Point::ChildRemoved).map_err(io_error)?;
+    (fault.into_inner())(Point::ChildRemoved).map_err(io_error)?;
     Ok(())
 }
 
@@ -421,6 +425,9 @@ fn prepare(library: &LockedLibrary, action: BatchAction, affected: &[AffectedVer
                 && manifest.deleted_at.checked_add_seconds(30 * 24 * 60 * 60).is_ok_and(|expiry| now >= expiry)),
         };
         if selected { expected.push(AffectedVersion::Note { id, version: note.version.clone() }); }
+    }
+    if matches!(action, BatchAction::TrashNote(_) | BatchAction::PurgeNote(_)) && expected.len() != 1 {
+        return Err(failure(ErrorCode::ConfirmationStale));
     }
     let mut folder_ids = folders.keys().copied().collect::<Vec<_>>();
     folder_ids.sort_by_key(|id| (std::cmp::Reverse(folders[id]), *id));
@@ -522,15 +529,31 @@ mod tests {
     }
     fn now() -> Timestamp { "2026-12-05T00:00:00Z".parse().unwrap() }
 
-    fn kill_at(point: Point) {
+    fn kill_at(point: Point, purge: bool) {
         let fixture = Fixture::new();
         let (folder, note) = fixture.prepare();
+        let mut notes = vec![note];
+        if purge {
+            let root = fixture.root();
+            let mut library = open_existing(&root).unwrap();
+            let other = NoteId::generate().unwrap();
+            let directory = &library.catalog.folders[&folder].directory;
+            let document = NoteDocument::create(other, now(), "other note").unwrap();
+            publish(directory, &Name::new(format!("{other}.md")).unwrap(), document.original(), WriteExpectation::NoReplace).unwrap();
+            library.scan_committed().unwrap();
+            notes.push(other);
+            for id in &notes {
+                let expected = library.catalog.notes[id].version.clone();
+                super::super::trash_note(&mut library, *id, &expected, now(), |_| Ok(())).unwrap();
+            }
+        }
         let mut child = Command::new(env::current_exe().unwrap())
             .args(["--exact", "storage::journal::destructive::batch::tests::kill_probe", "--ignored", "--nocapture"])
             .env("RS_NOTES_BATCH_CRASH_ROOT", &fixture.0)
             .env("RS_NOTES_BATCH_CRASH_FOLDER", folder.to_string())
             .env("RS_NOTES_BATCH_CRASH_NOTE", note.to_string())
             .env("RS_NOTES_BATCH_CRASH_POINT", format!("{point:?}"))
+            .env("RS_NOTES_BATCH_CRASH_KIND", if purge { "purge" } else { "folder" })
             .stdout(Stdio::piped()).spawn().unwrap();
         let ready = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).any(|line| line.contains("CORE008_BATCH_KILL_READY"));
         if !ready {
@@ -541,19 +564,40 @@ mod tests {
         child.kill().unwrap();
         assert_eq!(child.wait().unwrap().signal(), Some(9));
         let root = fixture.root();
-        let library = open_existing(&root).unwrap();
-        assert!(!library.catalog.folders.contains_key(&folder));
-        let record = &library.catalog.notes[&note];
-        assert_eq!(record.location, NoteLocation::Trash);
-        assert_eq!(record.read(note).unwrap().note.body, "exact\r\n");
-        assert!(journal(&root).unwrap().names().unwrap().is_empty());
-        eprintln!("CORE008 folder batch SIGKILL/restart verified at {point:?}");
+        if !purge && point == Point::Child(super::super::Point::StageCreate) {
+            assert!(matches!(open_existing(&root), Err(error) if error.code == ErrorCode::RecoveryRequired));
+            let catalog = Catalog::scan(&root).unwrap();
+            assert_eq!(catalog.notes[&note].read(note).unwrap().note.body, "exact\r\n");
+            assert_eq!(catalog.notes[&note].location, NoteLocation::Active(folder));
+        } else {
+            let library = open_existing(&root).unwrap();
+            if purge {
+                assert!(library.catalog.folders.contains_key(&folder));
+                assert!(notes.iter().all(|id| !library.catalog.notes.contains_key(id)));
+            } else {
+                assert!(!library.catalog.folders.contains_key(&folder));
+                let record = &library.catalog.notes[&note];
+                assert_eq!(record.location, NoteLocation::Trash);
+                assert_eq!(record.read(note).unwrap().note.body, "exact\r\n");
+            }
+            assert!(journal(&root).unwrap().names().unwrap().is_empty());
+        }
+        eprintln!("CORE008 {} batch SIGKILL/restart verified at {point:?}", if purge { "purge" } else { "folder" });
     }
 
     #[test]
     fn folder_batch_process_kill_boundaries() {
-        for point in [Point::Intent, Point::ChildIntent, Point::ChildCommitted, Point::ChildRemoved, Point::FolderStaged, Point::FolderStageProgress, Point::FolderManifestRemoved, Point::FolderManifestProgress, Point::FolderRemoved, Point::FolderProgress, Point::JournalRemoved] {
-            kill_at(point);
+        use super::super::Point as Child;
+        for point in [Point::Intent, Point::ChildIntent, Point::Child(Child::StageCreate), Point::Child(Child::Prepared), Point::Child(Child::NoteMove), Point::Child(Child::EntryPublish), Point::ChildCommitted, Point::Child(Child::JournalRemove), Point::ChildRemoved, Point::FolderStaged, Point::FolderStageProgress, Point::FolderManifestRemoved, Point::FolderManifestProgress, Point::FolderRemoved, Point::FolderProgress, Point::JournalRemoved] {
+            kill_at(point, false);
+        }
+    }
+
+    #[test]
+    fn purge_batch_process_kill_boundaries() {
+        use super::super::Point as Child;
+        for point in [Point::Intent, Point::ChildIntent, Point::Child(Child::EntryStage), Point::Child(Child::NoteRemove), Point::Child(Child::ManifestRemove), Point::ChildCommitted, Point::Child(Child::JournalRemove), Point::ChildRemoved, Point::JournalRemoved] {
+            kill_at(point, true);
         }
     }
 
@@ -567,12 +611,17 @@ mod tests {
         let mut library = open_existing(&root).unwrap();
         let folder: FolderId = env::var("RS_NOTES_BATCH_CRASH_FOLDER").unwrap().parse().unwrap();
         let note: NoteId = env::var("RS_NOTES_BATCH_CRASH_NOTE").unwrap().parse().unwrap();
-        let affected = [
-            AffectedVersion::Note { id: note, version: library.catalog.notes[&note].version.clone() },
-            AffectedVersion::Folder { id: folder, version: library.catalog.folders[&folder].version.clone() },
-        ];
+        let purge = env::var("RS_NOTES_BATCH_CRASH_KIND").unwrap() == "purge";
+        let (action, affected) = if purge {
+            (BatchAction::EmptyTrash, library.catalog.notes.iter().filter(|(_, record)| record.location == NoteLocation::Trash).map(|(&id, record)| AffectedVersion::Note { id, version: record.version.clone() }).collect::<Vec<_>>())
+        } else {
+            (BatchAction::DeleteFolder(folder), vec![
+                AffectedVersion::Note { id: note, version: library.catalog.notes[&note].version.clone() },
+                AffectedVersion::Folder { id: folder, version: library.catalog.folders[&folder].version.clone() },
+            ])
+        };
         let selected = env::var("RS_NOTES_BATCH_CRASH_POINT").unwrap();
-        execute(&mut library, BatchAction::DeleteFolder(folder), &affected, now(), |point| {
+        execute(&mut library, action, &affected, now(), |point| {
             if format!("{point:?}") == selected {
                 println!("CORE008_BATCH_KILL_READY");
                 io::stdout().flush().unwrap();
