@@ -10,6 +10,7 @@ pub(crate) mod catalog;
 pub(crate) mod codec;
 pub(crate) mod export_guard;
 pub(crate) mod filesystem;
+pub(crate) mod index_cache;
 pub(crate) mod journal;
 pub(crate) mod lock;
 pub(crate) mod paths;

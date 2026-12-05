@@ -1,25 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! SQLite FTS5 engine over committed snapshots. All SQL is fixed except
 //! bound data. No library paths or filesystem handles enter this module.
-//! The persistent private cache adapter is a separate CORE-006 increment.
+//! Cache images are validated and published through the private cache port.
 
 use super::query::{compile_match, normalize};
 use crate::{
     api::{
         CatalogGeneration, CoreError, Effect, ErrorCode, FolderId, IndexStatus, ListScope, NoteId,
         NoteLocation, NoteVersion, ProjectionGeneration, RecoveryHint, SearchHit, SearchQuery,
-        SearchResults, Timestamp, VersionedNote,
+        Revision, SearchResults, Timestamp, VersionedNote,
     },
     markdown,
-    ports::search::{IndexChange, SearchIndexPort},
+    ports::search::{IndexBinding, IndexCachePort, IndexChange, MAX_CACHE_IMAGE_BYTES, SearchIndexPort},
 };
-use rusqlite::{Connection, Transaction, params};
-use std::collections::{BTreeMap, BTreeSet};
+use rusqlite::{Connection, MAIN_DB, Transaction, params};
+use std::{collections::{BTreeMap, BTreeSet}, io::Cursor};
 use unicode_segmentation::UnicodeSegmentation;
 
 const SCHEMA: &str = "
     PRAGMA temp_store = MEMORY;
     PRAGMA trusted_schema = OFF;
+    CREATE TABLE index_meta (
+        schema_version INTEGER NOT NULL,
+        normalization TEXT NOT NULL,
+        library_id TEXT NOT NULL,
+        root_fingerprint BLOB NOT NULL,
+        catalog_digest BLOB NOT NULL
+    );
     CREATE TABLE note_index (
         rowid INTEGER PRIMARY KEY,
         note_id TEXT NOT NULL UNIQUE,
@@ -140,8 +147,159 @@ fn remove(transaction: &Transaction<'_>, id: NoteId) -> Result<(), CoreError> {
     Ok(())
 }
 
+const SCHEMA_VERSION: i64 = 1;
+const NORMALIZATION: &str = "comrak-1.3.0/casefold-nfd-d-v1";
+
+fn collect_rows(committed: &[VersionedNote]) -> Result<BTreeMap<NoteId, Row>, CoreError> {
+    let mut seen = BTreeSet::new();
+    let mut rows = BTreeMap::new();
+    for item in committed {
+        if !seen.insert(item.note.id) {
+            return Err(unavailable());
+        }
+        if let Some(row) = Row::from_note(item)? {
+            rows.insert(row.id, row);
+        }
+    }
+    Ok(rows)
+}
+
+fn keys(rows: &BTreeMap<NoteId, Row>) -> BTreeMap<NoteId, (FolderId, Revision)> {
+    rows.iter()
+        .map(|(&id, row)| (id, (row.folder, row.version.revision())))
+        .collect()
+}
+
+fn digest(keys: &BTreeMap<NoteId, (FolderId, Revision)>) -> Revision {
+    let mut bytes = b"rs-notes:index:v1\0".to_vec();
+    for (id, (folder, revision)) in keys {
+        bytes.extend_from_slice(id.as_bytes());
+        bytes.extend_from_slice(folder.as_bytes());
+        bytes.extend_from_slice(revision.as_bytes());
+    }
+    Revision::of_bytes(&bytes)
+}
+
+fn write_meta(
+    transaction: &Transaction<'_>,
+    binding: IndexBinding,
+    digest: Revision,
+) -> Result<(), CoreError> {
+    transaction.execute("DELETE FROM index_meta", []).map_err(sql_error)?;
+    transaction
+        .execute(
+            "INSERT INTO index_meta VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                SCHEMA_VERSION,
+                NORMALIZATION,
+                binding.library.to_string(),
+                binding.root_fingerprint.as_bytes().as_slice(),
+                digest.as_bytes().as_slice(),
+            ],
+        )
+        .map_err(sql_error)?;
+    Ok(())
+}
+
+fn persist(
+    cache: Option<&dyn IndexCachePort>,
+    binding: IndexBinding,
+    connection: &mut Connection,
+) -> Result<(), CoreError> {
+    if let Some(cache) = cache {
+        let data = connection.serialize(MAIN_DB).map_err(sql_error)?;
+        if data.len() > MAX_CACHE_IMAGE_BYTES {
+            return Err(unavailable());
+        }
+        cache.publish(binding.library, &data).map_err(|_| unavailable())?;
+    }
+    Ok(())
+}
+
+/// Restore only a matching, structurally checked image. Current committed
+/// snapshots supply all versions; persisted values cannot mint write tokens.
+fn restore(
+    image: Vec<u8>,
+    binding: IndexBinding,
+    rows: &BTreeMap<NoteId, Row>,
+) -> Result<Connection, CoreError> {
+    if image.len() > MAX_CACHE_IMAGE_BYTES || !image.starts_with(b"SQLite format 3\0") {
+        return Err(unavailable());
+    }
+    let len = image.len();
+    let mut db = Connection::open_in_memory().map_err(sql_error)?;
+    db.deserialize_read_exact(MAIN_DB, Cursor::new(image), len, false)
+        .map_err(sql_error)?;
+    db.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA trusted_schema = OFF;")
+        .map_err(sql_error)?;
+    let check: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(sql_error)?;
+    if check != "ok" {
+        return Err(unavailable());
+    }
+    let meta_count: i64 = db.query_row("SELECT COUNT(*) FROM index_meta", [], |row| row.get(0))
+        .map_err(sql_error)?;
+    let valid: bool = db.query_row(
+        "SELECT schema_version = ?1 AND normalization = ?2 AND library_id = ?3
+                AND root_fingerprint = ?4 AND catalog_digest = ?5 FROM index_meta",
+        params![
+            SCHEMA_VERSION,
+            NORMALIZATION,
+            binding.library.to_string(),
+            binding.root_fingerprint.as_bytes().as_slice(),
+            digest(&keys(rows)).as_bytes().as_slice(),
+        ],
+        |row| row.get(0),
+    ).map_err(sql_error)?;
+    if meta_count != 1 || !valid {
+        return Err(unavailable());
+    }
+    let count: i64 = db.query_row("SELECT COUNT(*) FROM note_index", [], |row| row.get(0))
+        .map_err(sql_error)?;
+    let fts_count: i64 = db.query_row("SELECT COUNT(*) FROM note_fts", [], |row| row.get(0))
+        .map_err(sql_error)?;
+    if usize::try_from(count).ok() != Some(rows.len()) || count != fts_count {
+        return Err(unavailable());
+    }
+    {
+        let mut check = db.prepare(
+            "SELECT n.folder_id, n.revision, n.title, n.preview, n.plain_body,
+                    f.title, f.body
+             FROM note_index n JOIN note_fts f ON n.rowid = f.rowid
+             WHERE n.note_id = ?1",
+        ).map_err(sql_error)?;
+        for expected in rows.values() {
+            let observed = check.query_row([expected.id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            }).map_err(sql_error)?;
+            if observed.0 != expected.folder.to_string()
+                || observed.1.as_slice() != expected.version.revision().as_bytes()
+                || observed.2 != expected.title
+                || observed.3 != expected.preview
+                || observed.4 != expected.plain
+                || observed.5 != normalize(expected.title.as_deref().unwrap_or_default())
+                || observed.6 != normalize(&expected.plain)
+            {
+                return Err(unavailable());
+            }
+        }
+    }
+    db.execute("INSERT INTO note_fts(note_fts) VALUES ('integrity-check')", [])
+        .map_err(sql_error)?;
+    Ok(db)
+}
+
 struct Indexed {
     connection: Connection,
+    binding: IndexBinding,
     generation: CatalogGeneration,
     rows: BTreeMap<NoteId, Row>,
 }
@@ -149,11 +307,58 @@ struct Indexed {
 #[derive(Default)]
 pub(crate) struct FtsIndex {
     index: Option<Indexed>,
+    cache: Option<Box<dyn IndexCachePort>>,
+}
+
+impl FtsIndex {
+    pub(crate) fn with_cache(cache: Box<dyn IndexCachePort>) -> Self {
+        Self { index: None, cache: Some(cache) }
+    }
+
+    fn rebuild_rows(
+        &mut self,
+        binding: IndexBinding,
+        generation: CatalogGeneration,
+        rows: BTreeMap<NoteId, Row>,
+    ) -> Result<(), CoreError> {
+        let mut connection = Connection::open_in_memory().map_err(sql_error)?;
+        connection.execute_batch(SCHEMA).map_err(sql_error)?;
+        let transaction = connection.transaction().map_err(sql_error)?;
+        for row in rows.values() {
+            row.insert(&transaction)?;
+        }
+        write_meta(&transaction, binding, digest(&keys(&rows)))?;
+        transaction.commit().map_err(sql_error)?;
+        persist(self.cache.as_deref(), binding, &mut connection)?;
+        self.index = Some(Indexed { connection, binding, generation, rows });
+        Ok(())
+    }
 }
 
 impl SearchIndexPort for FtsIndex {
+    fn activate(
+        &mut self,
+        binding: IndexBinding,
+        generation: CatalogGeneration,
+        committed: &[VersionedNote],
+    ) -> Result<(), CoreError> {
+        // A new library may reuse a generation value; never retain an old
+        // library's hits if cache activation for the new one fails.
+        self.index = None;
+        let rows = collect_rows(committed)?;
+        if let Some(cache) = self.cache.as_deref()
+            && let Some(image) = cache.load(binding.library).map_err(|_| unavailable())?
+            && let Ok(connection) = restore(image, binding, &rows)
+        {
+            self.index = Some(Indexed { connection, binding, generation, rows });
+            return Ok(());
+        }
+        self.rebuild_rows(binding, generation, rows)
+    }
+
     fn rebuild(
         &mut self,
+        binding: IndexBinding,
         snapshot_generation: CatalogGeneration,
         current_generation: CatalogGeneration,
         committed: &[VersionedNote],
@@ -161,27 +366,7 @@ impl SearchIndexPort for FtsIndex {
         if snapshot_generation != current_generation {
             return Err(unavailable());
         }
-        let mut connection = Connection::open_in_memory().map_err(sql_error)?;
-        connection.execute_batch(SCHEMA).map_err(sql_error)?;
-        let mut seen = BTreeSet::new();
-        let mut rows = BTreeMap::new();
-        let transaction = connection.transaction().map_err(sql_error)?;
-        for item in committed {
-            if !seen.insert(item.note.id) {
-                return Err(unavailable());
-            }
-            if let Some(row) = Row::from_note(item)? {
-                row.insert(&transaction)?;
-                rows.insert(row.id, row);
-            }
-        }
-        transaction.commit().map_err(sql_error)?;
-        self.index = Some(Indexed {
-            connection,
-            generation: snapshot_generation,
-            rows,
-        });
-        Ok(())
+        self.rebuild_rows(binding, snapshot_generation, collect_rows(committed)?)
     }
 
     fn apply(
@@ -204,6 +389,14 @@ impl SearchIndexPort for FtsIndex {
                 return Err(unavailable());
             }
         }
+        let mut projected = keys(&index.rows);
+        for (id, row) in &staged {
+            if let Some(row) = row {
+                projected.insert(*id, (row.folder, row.version.revision()));
+            } else {
+                projected.remove(id);
+            }
+        }
         let transaction = index.connection.transaction().map_err(sql_error)?;
         for (id, row) in &staged {
             remove(&transaction, *id)?;
@@ -211,6 +404,7 @@ impl SearchIndexPort for FtsIndex {
                 row.insert(&transaction)?;
             }
         }
+        write_meta(&transaction, index.binding, digest(&projected))?;
         transaction.commit().map_err(sql_error)?;
         for (id, row) in staged {
             if let Some(row) = row {
@@ -218,6 +412,10 @@ impl SearchIndexPort for FtsIndex {
             } else {
                 index.rows.remove(&id);
             }
+        }
+        if let Err(error) = persist(self.cache.as_deref(), index.binding, &mut index.connection) {
+            self.index = None;
+            return Err(error);
         }
         index.generation = committed_generation;
         Ok(())
@@ -307,7 +505,14 @@ impl SearchIndexPort for FtsIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{NoteSnapshot, QueryGeneration, Revision};
+    use crate::api::{LibraryId, NoteSnapshot, OperationId, QueryGeneration, Revision};
+
+    fn binding() -> IndexBinding {
+        IndexBinding {
+            library: "00000000-0000-4000-8000-000000000010".parse().unwrap(),
+            root_fingerprint: Revision::of_bytes(b"fixture-root-a"),
+        }
+    }
 
     fn folder() -> FolderId {
         "00000000-0000-4000-8000-000000000001".parse().unwrap()
@@ -355,7 +560,7 @@ mod tests {
             note(5, active, "[label](https://example.org/dien)"),
         ];
         let mut index = FtsIndex::default();
-        index.rebuild(g, g, &notes).unwrap();
+        index.rebuild(binding(), g, g, &notes).unwrap();
         let hits = index.query(g, &query("dien tho")).unwrap().hits;
         assert_eq!(hits.len(), 3);
         assert_eq!(hits.last().unwrap().note_id, notes[0].note.id);
@@ -386,8 +591,8 @@ mod tests {
         let other = note(2, active, "old");
         let mut index = FtsIndex::default();
         assert_eq!(index.status(first), IndexStatus::Unavailable);
-        index.rebuild(first, first, &[old, other.clone()]).unwrap();
-        assert!(index.rebuild(first, next, &[]).is_err());
+        index.rebuild(binding(), first, first, &[old, other.clone()]).unwrap();
+        assert!(index.rebuild(binding(), first, next, &[]).is_err());
         assert_eq!(index.status(next), IndexStatus::Stale);
         assert!(index.query(next, &query("old")).is_err());
         index
@@ -406,4 +611,52 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].version, new.version);
     }
+    #[test]
+    fn persisted_image_reopens_and_corruption_deletion_or_copy_rebuilds() {
+        use crate::storage::{index_cache::FsIndexCache, paths::Dir};
+        use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let parent = env::var_os("RS_NOTES_FS_TEST_ROOT")
+            .map_or_else(env::temp_dir, PathBuf::from);
+        let fixture = Fixture(parent.join(format!("rs-notes-fts-{}", OperationId::generate().unwrap())));
+        fs::create_dir(&fixture.0).unwrap();
+        fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let cache_path = fixture.0.join("cache");
+        fs::create_dir(&cache_path).unwrap();
+        fs::set_permissions(&cache_path, fs::Permissions::from_mode(0o700)).unwrap();
+        let source = fixture.0.join("authoritative.md");
+        fs::write(&source, "# Điện thoại").unwrap();
+        let notes = [note(1, NoteLocation::Active(folder()), "# Điện thoại")];
+        let g = CatalogGeneration::new(1);
+        let mut index = FtsIndex::with_cache(Box::new(
+            FsIndexCache::new(Dir::open_root(&cache_path).unwrap(), &cache_path).unwrap(),
+        ));
+        let b = binding();
+        index.activate(b, g, &notes).unwrap();
+        let path = cache_path.join(b.library.to_string()).join("index.sqlite3");
+        let valid = fs::read(&path).unwrap();
+        assert!(valid.starts_with(b"SQLite format 3\0"));
+        let restored = restore(valid.clone(), b, &collect_rows(&notes).unwrap()).unwrap();
+        drop(restored);
+        index.activate(b, g, &notes).unwrap();
+        assert_eq!(index.query(g, &query("dien")).unwrap().hits.len(), 1);
+        fs::write(&path, b"corrupt").unwrap();
+        index.activate(b, g, &notes).unwrap();
+        assert_eq!(index.query(g, &query("dien")).unwrap().hits.len(), 1);
+        fs::remove_file(&path).unwrap();
+        index.activate(b, g, &notes).unwrap();
+        let copied = IndexBinding { root_fingerprint: Revision::of_bytes(b"fixture-root-b"), ..b };
+        assert!(restore(fs::read(&path).unwrap(), copied, &collect_rows(&notes).unwrap()).is_err());
+        index.activate(copied, g, &notes).unwrap();
+        assert!(restore(fs::read(&path).unwrap(), copied, &collect_rows(&notes).unwrap()).is_ok());
+        assert_eq!(fs::read(&source).unwrap(), "# Điện thoại".as_bytes());
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
 }
