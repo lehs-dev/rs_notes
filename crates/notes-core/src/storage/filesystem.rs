@@ -10,7 +10,7 @@ use super::{
     codec::{manifests::FolderManifest, note::NoteDocument},
     export_guard::{self, inspect_direct},
     failure,
-    journal::{LockedLibrary, initialize_empty, open_existing},
+    journal::{LockedLibrary, destructive, initialize_empty, open_existing},
     os_error,
     paths::{Dir, Name, XdgPaths, normalized_absolute, open_regular},
     recovery::{Origin, RecoveryRecord, RecoveryStore, private_file},
@@ -21,7 +21,7 @@ use crate::{
         AppSettings, CoreError, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportReceipt,
         FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue,
         NoteId, NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft, RecoveryId,
-        RecoveryKey, RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote,
+        RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt, Revision, Timestamp, VersionedNote,
         validate_body,
     },
     ports::storage::{
@@ -623,6 +623,25 @@ impl StoragePort for FilesystemStorage {
         }
         let stamp = move_file(&source, &name, &current.stamp, &target.directory, &name)?;
         read_after_publication(active, id, &stamp)
+    }
+
+    fn trash_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError> {
+        destructive::trash_note(self.active_mut()?, id, expected, now, |_| Ok(()))
+    }
+
+    fn restore_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+    ) -> Result<RestoreReceipt, CoreError> {
+        let (note, used_fallback) = destructive::restore_note(self.active_mut()?, id, expected, |_| Ok(()))?;
+        let actual_folder = note.note.location.folder_id().ok_or_else(|| uncertain(failure(ErrorCode::InternalInvariant)))?;
+        Ok(RestoreReceipt { note, actual_folder, used_fallback })
     }
 
     fn read_settings(&self) -> Result<AppSettings, CoreError> {

@@ -599,6 +599,9 @@ pub(crate) fn restore_note(
         return Err(failure(ErrorCode::RevisionConflict));
     }
     let manifest_file = required(&entry, &Name::new("entry.toml")?)?;
+    if note.trash_stamp.as_ref() != Some(&manifest_file.stamp) {
+        return Err(failure(ErrorCode::RevisionConflict));
+    }
     let observed = TrashManifest::parse(&manifest_file.bytes, id)?;
     if observed.original_folder_id != manifest.original_folder_id || observed.deleted_at != manifest.deleted_at {
         return Err(failure(ErrorCode::RevisionConflict));
@@ -618,4 +621,164 @@ pub(crate) fn restore_note(
         progress: 0,
     };
     start(library, record, fault).map(|note| (note, fallback))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::journal::{initialize_empty, open_existing};
+    use std::{
+        env, fs as stdfs,
+        io::{BufRead, BufReader, Write},
+        os::unix::{fs::DirBuilderExt, process::ExitStatusExt},
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+
+    const BODY: &str = "\r\n# Điện thoại 😀\r\n";
+    const MARKER: &[u8] = b"CORE008 synthetic destructive journal fixture\n";
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let base = env::var_os("RS_NOTES_FS_TEST_ROOT").map_or_else(env::temp_dir, PathBuf::from);
+            let path = base.join(format!("rs-notes-destructive-{}", OperationId::generate().unwrap()));
+            stdfs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            stdfs::write(path.join(".fixture"), MARKER).unwrap();
+            stdfs::DirBuilder::new().mode(0o700).create(path.join("library")).unwrap();
+            Self(path)
+        }
+
+        fn root(&self) -> Dir {
+            Dir::open_root(&self.0.join("library")).unwrap()
+        }
+
+        fn prepare(&self, kind: Kind) -> NoteId {
+            let root = self.root();
+            let mut library = initialize_empty(&root, now(), |_| Ok(())).unwrap();
+            let id = NoteId::generate().unwrap();
+            let folder = &library.catalog.folders[&library.catalog.manifest.default_folder_id].directory;
+            let document = NoteDocument::create(id, now(), BODY).unwrap();
+            publish(folder, &Name::new(format!("{id}.md")).unwrap(), document.original(), WriteExpectation::NoReplace).unwrap();
+            library.scan_committed().unwrap();
+            if kind == Kind::Restore {
+                let expected = library.catalog.notes[&id].version.clone();
+                trash_note(&mut library, id, &expected, now(), |_| Ok(())).unwrap();
+            }
+            id
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            stdfs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn now() -> Timestamp {
+        "2026-12-05T00:00:00Z".parse().unwrap()
+    }
+
+    fn kill_at(kind: Kind, point: Point) {
+        let fixture = Fixture::new();
+        let id = fixture.prepare(kind);
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "storage::journal::destructive::tests::kill_probe", "--ignored", "--nocapture"])
+            .env("RS_NOTES_DESTRUCTIVE_CRASH_ROOT", &fixture.0)
+            .env("RS_NOTES_DESTRUCTIVE_CRASH_ID", id.to_string())
+            .env("RS_NOTES_DESTRUCTIVE_CRASH_KIND", kind.text())
+            .env("RS_NOTES_DESTRUCTIVE_CRASH_POINT", format!("{point:?}"))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ready = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).any(|line| line.contains("CORE008_DESTRUCTIVE_KILL_READY"));
+        if !ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("child did not reach {point:?}");
+        }
+        child.kill().unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(9));
+        let root = fixture.root();
+        if kind == Kind::Trash && point == Point::StageCreate {
+            // Stage identity was never durably bound; no guessing allowed.
+            assert!(matches!(open_existing(&root), Err(error) if error.code == ErrorCode::RecoveryRequired));
+            let catalog = super::super::Catalog::scan(&root).unwrap();
+            assert_eq!(catalog.notes[&id].read(id).unwrap().note.body, BODY);
+            assert!(matches!(catalog.notes[&id].location, NoteLocation::Active(_)));
+        } else {
+            let library = open_existing(&root).unwrap();
+            library.catalog.ensure_writable().unwrap();
+            let record = &library.catalog.notes[&id];
+            let note = record.read(id).unwrap();
+            assert_eq!(note.note.body, BODY);
+            assert_eq!(note.note.revision, NoteDocument::create(id, now(), BODY).unwrap().revision);
+            let expected = match kind {
+                Kind::Trash => NoteLocation::Trash,
+                Kind::Restore => NoteLocation::Active(library.catalog.manifest.default_folder_id),
+            };
+            assert_eq!(note.note.location, expected);
+            assert!(journal(&root).unwrap().names().unwrap().is_empty());
+        }
+        eprintln!("CORE008 {} SIGKILL/restart verified at {point:?}", kind.text());
+    }
+
+    #[test]
+    fn trash_and_restore_process_kill_boundaries() {
+        for point in [Point::Intent, Point::StageCreate, Point::Prepared, Point::NoteMove, Point::NoteProgress, Point::EntryPublish, Point::EntryProgress, Point::JournalRemove] {
+            kill_at(Kind::Trash, point);
+        }
+        for point in [Point::Intent, Point::NoteMove, Point::NoteProgress, Point::ManifestRemove, Point::ManifestProgress, Point::DirectoryRemove, Point::DirectoryProgress, Point::JournalRemove] {
+            kill_at(Kind::Restore, point);
+        }
+    }
+
+    #[test]
+    #[ignore = "child-only crash probe invoked by parent process-kill fixture"]
+    fn kill_probe() {
+        let path = PathBuf::from(env::var_os("RS_NOTES_DESTRUCTIVE_CRASH_ROOT").expect("synthetic fixture"));
+        assert!(path.file_name().unwrap().to_string_lossy().starts_with("rs-notes-destructive-"));
+        assert_eq!(stdfs::read(path.join(".fixture")).unwrap(), MARKER);
+        let root = Dir::open_root(&path.join("library")).unwrap();
+        let mut library = open_existing(&root).unwrap();
+        let id: NoteId = env::var("RS_NOTES_DESTRUCTIVE_CRASH_ID").unwrap().parse().unwrap();
+        let expected = library.catalog.notes[&id].version.clone();
+        let selected = env::var("RS_NOTES_DESTRUCTIVE_CRASH_POINT").unwrap();
+        let fault = |point: Point| {
+            if format!("{point:?}") == selected {
+                println!("CORE008_DESTRUCTIVE_KILL_READY");
+                io::stdout().flush().unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                panic!("parent did not kill crash probe");
+            }
+            Ok(())
+        };
+        match env::var("RS_NOTES_DESTRUCTIVE_CRASH_KIND").unwrap().as_str() {
+            "trash-note" => { trash_note(&mut library, id, &expected, now(), fault).unwrap(); }
+            "restore-note" => { restore_note(&mut library, id, &expected, fault).unwrap(); }
+            _ => panic!("invalid synthetic kind"),
+        }
+        panic!("crash point not reached");
+    }
+
+    #[test]
+    fn restore_never_overwrites_new_destination_or_deletes_unknown_entry() {
+        let fixture = Fixture::new();
+        let id = fixture.prepare(Kind::Restore);
+        let root = fixture.root();
+        let mut library = open_existing(&root).unwrap();
+        let version = library.catalog.notes[&id].version.clone();
+        let entry = root.native_path().join("trash").join(id.to_string());
+        let extra = entry.join("unknown.txt");
+        stdfs::write(&extra, b"keep").unwrap();
+        assert!(restore_note(&mut library, id, &version, |_| Ok(())).is_err());
+        assert_eq!(stdfs::read(&extra).unwrap(), b"keep");
+        stdfs::remove_file(&extra).unwrap();
+        let folder = &library.catalog.folders[&library.catalog.manifest.default_folder_id].directory;
+        let name = folder.native_path().join(format!("{id}.md"));
+        stdfs::write(&name, b"external").unwrap();
+        assert!(restore_note(&mut library, id, &version, |_| Ok(())).is_err());
+        assert_eq!(stdfs::read(&name).unwrap(), b"external");
+        assert!(entry.join("note.md").exists());
+    }
 }

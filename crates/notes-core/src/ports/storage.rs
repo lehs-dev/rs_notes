@@ -7,7 +7,7 @@ use crate::api::{
     AppSettings, CoreError, DraftGeneration, DraftSnapshot, ExportReceipt, FolderId, FolderInfo,
     FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue, NoteId, NoteLocation,
     NoteVersion, OpenMode, RecoveryDraft, RecoveryId, RecoveryKey, RecoverySummary,
-    RecoveryVersion, Revision, Timestamp, VersionedNote,
+    RecoveryVersion, RestoreReceipt, Revision, Timestamp, VersionedNote,
 };
 use std::path::{Path, PathBuf};
 
@@ -114,6 +114,17 @@ pub(crate) trait StoragePort {
         expected: &NoteVersion,
         destination: FolderId,
     ) -> Result<VersionedNote, CoreError>;
+    fn trash_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError>;
+    fn restore_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+    ) -> Result<RestoreReceipt, CoreError>;
     fn read_settings(&self) -> Result<AppSettings, CoreError>;
     fn write_settings(&mut self, settings: &AppSettings) -> Result<(), CoreError>;
     fn save_recovery(

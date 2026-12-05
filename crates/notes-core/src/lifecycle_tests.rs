@@ -587,6 +587,23 @@ mod fake_storage {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
 
+        fn trash_note(
+            &mut self,
+            _: NoteId,
+            _: &NoteVersion,
+            _: Timestamp,
+        ) -> Result<VersionedNote, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
+        fn restore_note(
+            &mut self,
+            _: NoteId,
+            _: &NoteVersion,
+        ) -> Result<RestoreReceipt, CoreError> {
+            Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
+        }
+
         fn read_settings(&self) -> Result<AppSettings, CoreError> {
             Err(failure(ErrorCode::CapabilityUnavailable, Effect::NoChange))
         }
@@ -816,4 +833,37 @@ fn recovery_stream_cleanup_watermark_discard_and_restart_export() {
         .discard_recovery(sb.key, &sb.version, b.generation)
         .unwrap();
     assert!(service.list_recovery().unwrap().0.is_empty());
+}
+
+#[test]
+fn trash_restore_preserves_note_and_updates_index_without_overwrite() {
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let opened = service.open(&fixture.0.join("library"), OpenMode::CreateEmpty, now()).unwrap();
+    let folder = opened.value.default_folder_id;
+    let note = service.create_note(folder, "# Điện thoại\r\n", now()).unwrap().value;
+    assert_eq!(service.search(&query("dien")).unwrap().hits.len(), 1);
+    let trashed = service.trash_note(note.note.id, &note.version, now()).unwrap().value;
+    assert_eq!(trashed.note.location, NoteLocation::Trash);
+    assert_eq!(trashed.note.id, note.note.id);
+    assert_eq!(trashed.note.revision, note.note.revision);
+    assert_eq!(trashed.note.updated_at, note.note.updated_at);
+    assert_eq!(trashed.note.body, note.note.body);
+    assert!(service.search(&query("dien")).unwrap().hits.is_empty());
+    assert!(service.read_note(note.note.id, NoteLocationKind::Active).is_err());
+    assert!(service.restore_note(note.note.id, &note.version).is_err());
+    let restored = service.restore_note(note.note.id, &trashed.version).unwrap().value;
+    assert_eq!(restored.actual_folder, folder);
+    assert!(!restored.used_fallback);
+    assert_eq!(restored.note.note.revision, note.note.revision);
+    assert_eq!(restored.note.note.body, note.note.body);
+    assert_eq!(service.search(&query("dien")).unwrap().hits.len(), 1);
+    let trashed = service.trash_note(note.note.id, &restored.note.version, now()).unwrap().value;
+    let path = fixture.0.join("library/trash").join(note.note.id.to_string()).join("entry.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{manifest}\n# external modification\n")).unwrap();
+    assert!(matches!(service.restore_note(note.note.id, &trashed.version), Err(error) if error.code == ErrorCode::RevisionConflict));
+    let current = service.read_note(note.note.id, NoteLocationKind::Trash).unwrap();
+    assert_ne!(current.version, trashed.version);
+    assert_eq!(current.note.revision, note.note.revision);
 }

@@ -11,7 +11,7 @@ use crate::{
         FolderId, FolderInfo, FolderName, FolderVersion, ImportItem, ImportReport, IndexStatus,
         LibraryIssue, ListScope, MutationReceipt, NoteId, NoteList, NoteLocation, NoteLocationKind,
         NoteSummary, NoteVersion, OpenMode, OperationState, ProjectionGeneration, RecoveryDraft,
-        RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, SaveBodyReceipt,
+        RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt, SaveBodyReceipt,
         SaveBodyRequest, SearchQuery, SearchResults, SettingsPatch, SortDirection, SortField,
         SortSpec, Timestamp, VersionedNote, WarningCode, validate_body,
     },
@@ -671,6 +671,41 @@ impl Lifecycle {
     ) -> Result<ExportReceipt, CoreError> {
         self.storage.export_body(body, destination, authorization)
     }
+    /// Only the destructive plan executor may call this worker-side seam.
+    pub(crate) fn trash_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        now: Timestamp,
+    ) -> Result<MutationReceipt<VersionedNote>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let outcome = self.storage.trash_note(id, expected, now);
+        let note = self.mutation_result(outcome)?;
+        Ok(self.finish(note, next, true))
+    }
+
+    pub(crate) fn restore_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+    ) -> Result<MutationReceipt<RestoreReceipt>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let outcome = self.storage.restore_note(id, expected);
+        let restored = self.mutation_result(outcome)?;
+        let used_fallback = restored.used_fallback;
+        let mut receipt = self.finish(restored, next, true);
+        if used_fallback {
+            receipt.warnings.push(CoreWarning {
+                code: WarningCode::RestoreFallback,
+                context: crate::api::ErrorContext {
+                    affected: vec![AffectedIdentity::Note(id)],
+                    ..Default::default()
+                },
+            });
+        }
+        Ok(receipt)
+    }
+
     pub(crate) fn save_recovery(
         &mut self,
         draft: &DraftSnapshot,
