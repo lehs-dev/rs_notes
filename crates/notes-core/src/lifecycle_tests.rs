@@ -721,8 +721,13 @@ fn recovery_stream_cleanup_watermark_discard_and_restart_export() {
     let fixture = Fixture::new();
     let mut service = fixture.indexed_service();
     let library = fixture.0.join("library");
-    let opened = service.open(&library, OpenMode::CreateEmpty, now()).unwrap();
-    let note = service.create_note(opened.value.default_folder_id, "base", now()).unwrap().value;
+    let opened = service
+        .open(&library, OpenMode::CreateEmpty, now())
+        .unwrap();
+    let note = service
+        .create_note(opened.value.default_folder_id, "base", now())
+        .unwrap()
+        .value;
     let mut a = DraftSnapshot {
         library_id: opened.value.id,
         note_id: note.note.id,
@@ -758,12 +763,24 @@ fn recovery_stream_cleanup_watermark_discard_and_restart_export() {
     a.generation = DraftGeneration::new(4);
     a.body = "later".into();
     let later = service.save_recovery(&a, Some(sa.key.recovery_id)).unwrap();
-    assert!(service.discard_recovery(later.key, &sa.version, later.generation).is_err());
-    assert!(service.discard_recovery(later.key, &later.version, sa.generation).is_err());
-    service.discard_recovery(later.key, &later.version, later.generation).unwrap();
+    assert!(
+        service
+            .discard_recovery(later.key, &sa.version, later.generation)
+            .is_err()
+    );
+    assert!(
+        service
+            .discard_recovery(later.key, &later.version, sa.generation)
+            .is_err()
+    );
+    service
+        .discard_recovery(later.key, &later.version, later.generation)
+        .unwrap();
     a.generation = DraftGeneration::new(5);
     assert!(service.save_recovery(&a, Some(sa.key.recovery_id)).is_err());
-    let current = service.read_note(note.note.id, NoteLocationKind::Active).unwrap();
+    let current = service
+        .read_note(note.note.id, NoteLocationKind::Active)
+        .unwrap();
     let mut no_snapshot = save(&current, &current.note.body);
     no_snapshot.generation = DraftGeneration::new(7);
     service.save_body(no_snapshot.clone(), now()).unwrap();
@@ -783,9 +800,20 @@ fn recovery_stream_cleanup_watermark_discard_and_restart_export() {
     assert_eq!(entries[0].generation, b.generation);
     assert_eq!(entries[0].origin_status, RecoveryOriginStatus::Unavailable);
     let target = fixture.0.join("external/recovered.md");
-    service.export_draft(&ExportDraftSource::Recovery { key: sb.key, expected: sb.version.clone() }, &target, &ExportAuthorization::NoReplace).unwrap();
+    service
+        .export_draft(
+            &ExportDraftSource::Recovery {
+                key: sb.key,
+                expected: sb.version.clone(),
+            },
+            &target,
+            &ExportAuthorization::NoReplace,
+        )
+        .unwrap();
     assert_eq!(fs::read(&target).unwrap(), b.body.as_bytes());
     assert!(service.read_recovery(sb.key, &sa.version).is_err());
-    service.discard_recovery(sb.key, &sb.version, b.generation).unwrap();
+    service
+        .discard_recovery(sb.key, &sb.version, b.generation)
+        .unwrap();
     assert!(service.list_recovery().unwrap().0.is_empty());
 }

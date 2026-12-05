@@ -5,7 +5,10 @@
 
 use super::codec::record::{digest, exact_keys, field, hex, object, parse_id, parse_u64, unhex};
 use super::{
-    atomic::{FileSnapshot, FileStamp, WriteExpectation, WriteStage, atomic_write, inspect, remove_verified},
+    atomic::{
+        FileSnapshot, FileStamp, WriteExpectation, WriteStage, atomic_write, inspect,
+        remove_verified,
+    },
     failure,
     lock::StableLock,
     os_error,

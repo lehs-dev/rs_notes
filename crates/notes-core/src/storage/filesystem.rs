@@ -18,10 +18,11 @@ use super::{
 };
 use crate::{
     api::{
-        AppSettings, CoreError, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportReceipt, FolderId,
-        FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue, NoteId,
-        NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft, RecoveryId, RecoveryKey,
-        RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote, validate_body,
+        AppSettings, CoreError, DraftGeneration, DraftSnapshot, Effect, ErrorCode, ExportReceipt,
+        FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue,
+        NoteId, NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft, RecoveryId,
+        RecoveryKey, RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote,
+        validate_body,
     },
     ports::storage::{
         ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort,
@@ -738,12 +739,14 @@ impl StoragePort for FilesystemStorage {
         expected: &RecoveryVersion,
         generation: DraftGeneration,
     ) -> Result<(), CoreError> {
-        let (library, origin) = self.observed_origin()
+        let (library, origin) = self
+            .observed_origin()
             .ok_or_else(|| failure(ErrorCode::WrongLocation))?;
         if library != key.library_id {
             return Err(failure(ErrorCode::WrongLocation));
         }
-        self.recovery.discard(key, expected, generation, Some(&origin))
+        self.recovery
+            .discard(key, expected, generation, Some(&origin))
     }
 
     fn import_note(
