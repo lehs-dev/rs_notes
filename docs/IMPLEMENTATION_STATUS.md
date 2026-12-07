@@ -56,13 +56,15 @@ Markdown import, sort/date grouping and adaptive navigation. Destructive
 actions request a versioned plan, show its counts and consequences, then
 execute only the confirmed token. Note/library transitions use the draft
 flush gate. Search results carry query/view identity so an older reply cannot
-select a newer view. Catalog and search issues show that previews or results
-may be incomplete instead of hiding the affected notes.
+select a newer view. Affected notes remain visible in library listings;
+catalog and search issues explicitly report incomplete previews and omitted
+search results.
 
 Appearance, initial editor mode and interface language are persisted through
-core settings. The startup bridge loads settings before translated widgets
-are constructed. The Vietnamese catalog is bundled for Cargo builds and also
-compiled into the Flatpak package; unsupported labels fall back to English.
+core settings. The startup bridge loads settings before the main window's
+translated widgets are constructed. The Vietnamese catalog is bundled for
+Cargo builds and also compiled into the Flatpak package; unsupported labels
+fall back to English.
 Language changes require restart for static labels. Note metadata changes
 adopt a checked version without reopening the editor, preserving its session,
 body and undo history.

@@ -124,7 +124,7 @@ impl Shell {
             })
             .map(|folder| (Some(folder.id), folder_path(&catalog.folders, folder.id)))
             .collect::<Vec<_>>();
-        choices.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        choices.sort_by_key(|choice| choice.1.to_lowercase());
         if moving_folder
             .as_ref()
             .is_some_and(|folder| folder.parent_id.is_some())

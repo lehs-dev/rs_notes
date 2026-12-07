@@ -111,6 +111,32 @@ note. The default library location is described in
 
 ## Native editor verification
 
+For supplementary automated coverage, install Weston with its headless
+backend and Pixman renderer, and a D-Bus session launcher (`dbus-run-session`),
+in addition to the native development dependencies. Run from the repository
+root:
+
+```sh
+bash scripts/test-native.sh
+```
+
+The script creates private temporary XDG and filesystem-test directories,
+starts a separate D-Bus session and headless Weston compositor, and runs two
+explicitly ignored fixtures in separate processes. One exercises the native
+editor; the other exercises the application shell through GTK widgets and
+the real core worker: first launch, editing/autosave, history, Rich/Source
+switching, adaptive navigation, pin/move, search, trash and restore. GTK must
+initialize on one thread in each process, so combining these fixtures in one
+test-harness invocation is not equivalent. The script cleans its synthetic
+fixture on exit and prints the compositor log if a test fails.
+
+The **Workspace build, lint and tests** CI job invokes this script after the
+ordinary workspace checks. Report its observed result for the exact run;
+adding the script or leaving the fixtures ignored in an ordinary test run
+does not establish that they passed. Headless Weston is supplementary
+native-widget coverage, not the reference GNOME/Wayland session. Its temporary
+storage does not establish reference ext4 durability or portal behavior.
+
 Run the explicit display fixture in a real GNOME/Wayland session, against the
 same candidate as the built application:
 
@@ -152,6 +178,16 @@ locked, offline SDK build and disposable installation. The build script
 archives the committed tree, so uncommitted source changes are not packaged.
 Portal selection, persistence, revocation and storage primitives must be
 verified inside the actual sandbox; host ext4 tests are separate evidence.
+
+After a successful **Flatpak verification** workflow, download the
+`rs-notes-flatpak-<head-sha>` artifact from that run. It contains
+`io.github.lehs_dev.rs_notes.flatpak` and `commit.txt`, with a 14-day retention
+period. Record both the PR head and `commit.txt`: a pull-request workflow
+normally builds GitHub's temporary merge commit, which can differ from the
+branch head used in the artifact name. Check the run's build, translation and
+exported-permission results, then use the documented disposable installation
+procedure. The uploaded bundle is a development candidate; it does not close
+the manual native or portal acceptance gates.
 
 ## Historical CORE-001 record
 

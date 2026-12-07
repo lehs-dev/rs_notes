@@ -46,10 +46,12 @@ The checked-in toolchain is Rust **1.100.1**. A native build requires
 reference platform is Arch Linux x86_64 with GNOME/Wayland. Exact dependencies
 are pinned in `Cargo.lock`; see [development setup](docs/DEVELOPMENT.md).
 
+The current integrated preview is [PR #12](https://github.com/lehs-dev/rs_notes/pull/12)
+on `fix/mvp-completion`. Build that branch to test the application described here:
+
 ```sh
-git clone https://github.com/lehs-dev/rs_notes.git
+git clone --branch fix/mvp-completion https://github.com/lehs-dev/rs_notes.git
 cd rs_notes
-# Check out the development branch or review commit you intend to test.
 cargo build --workspace --locked
 cargo run -p notes-gtk --bin rs-notes --locked
 ```
@@ -113,12 +115,29 @@ Display-dependent tests are explicitly separate. Passing headless tests does
 not establish IME, screen-reader, portal or complete user-flow correctness.
 The [testing specification](docs/TESTING.md) defines those checks.
 
+With Weston and `dbus-run-session` also installed, run the supplementary
+native editor and app smoke fixtures from the repository root:
+
+```sh
+bash scripts/test-native.sh
+```
+
+This starts an isolated headless Wayland compositor and uses disposable
+synthetic data. See the [native verification guide](docs/DEVELOPMENT.md#native-editor-verification)
+for its coverage and the remaining GNOME acceptance checks.
+
 ## Flatpak
 
 The development manifest targets **GNOME Platform/SDK 50** and the
 **Freedesktop Rust extension 25.08**. Build preparation vendors the locked
 Cargo dependencies; compilation inside the SDK is offline. Follow the
 [Flatpak build and verification guide](packaging/flatpak/README.md).
+
+A successful **Flatpak verification** workflow uploads an installable
+development bundle and `commit.txt` as an artifact named
+`rs-notes-flatpak-<head-sha>`, retained for 14 days. Check the run's result and
+the recorded build commit before installing a candidate. An artifact is
+available only after the workflow's build and sandbox checks succeed.
 
 The package grants Wayland and render-device access. Export rejects
 unverified document-portal/FUSE aliases; do not add broad filesystem or
