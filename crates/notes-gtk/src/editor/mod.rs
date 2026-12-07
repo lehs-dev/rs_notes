@@ -2,6 +2,7 @@
 //! Native projection boundary. The displayed buffer is not the save source.
 
 pub(crate) mod anchors;
+pub(crate) mod decorations;
 pub(crate) mod find;
 pub(crate) mod intent;
 pub(crate) mod links;
@@ -78,14 +79,41 @@ fn tag(buffer: &gtk::TextBuffer, name: &str) -> gtk::TextTag {
         "rs-h1" => {
             tag.set_weight(700);
             tag.set_scale(1.6);
+            tag.set_pixels_above_lines(4);
+            tag.set_pixels_below_lines(10);
         }
         "rs-h2" => {
             tag.set_weight(700);
             tag.set_scale(1.35);
+            tag.set_pixels_above_lines(16);
+            tag.set_pixels_below_lines(8);
         }
         "rs-h3" => {
             tag.set_weight(700);
             tag.set_scale(1.15);
+            tag.set_pixels_above_lines(12);
+            tag.set_pixels_below_lines(6);
+        }
+        "rs-paragraph" => {
+            tag.set_pixels_above_lines(2);
+            tag.set_pixels_below_lines(10);
+            tag.set_pixels_inside_wrap(2);
+        }
+        "rs-list-paragraph" => {
+            tag.set_pixels_above_lines(0);
+            tag.set_pixels_below_lines(4);
+            tag.set_pixels_inside_wrap(2);
+        }
+        "rs-block-end" => tag.set_pixels_below_lines(12),
+        _ if name.starts_with("rs-list-indent-") => {
+            if let Some(margin) = name
+                .rsplit('-')
+                .next()
+                .and_then(|value| value.parse::<i32>().ok())
+            {
+                tag.set_accumulative_margin(true);
+                tag.set_left_margin(margin);
+            }
         }
         "rs-protected" => {
             tag.set_editable(false);
@@ -158,6 +186,10 @@ impl PaintMap {
     }
 
     fn nodes(&self, buffer: &gtk::TextBuffer, entries: &[DocumentNode]) {
+        self.nodes_at_depth(buffer, entries, 0);
+    }
+
+    fn nodes_at_depth(&self, buffer: &gtk::TextBuffer, entries: &[DocumentNode], depth: usize) {
         for node in entries {
             let name = match node.kind {
                 NodeKind::Strong => Some("rs-bold"),
@@ -168,13 +200,43 @@ impl PaintMap {
                 NodeKind::Heading(1) => Some("rs-h1"),
                 NodeKind::Heading(2) => Some("rs-h2"),
                 NodeKind::Heading(_) => Some("rs-h3"),
+                NodeKind::Paragraph if depth == 0 => Some("rs-paragraph"),
+                NodeKind::Paragraph => Some("rs-list-paragraph"),
                 NodeKind::Opaque => Some("rs-protected"),
                 _ => None,
             };
             if let Some(name) = name {
                 self.paint(buffer, node.source, name);
             }
-            self.nodes(buffer, &node.children);
+            let nested_depth = if matches!(node.kind, NodeKind::List { .. }) {
+                let next = depth + 1;
+                self.paint(
+                    buffer,
+                    node.source,
+                    &format!("rs-list-indent-{next}-{}", decorations::list_margin(node)),
+                );
+                next
+            } else {
+                depth
+            };
+            self.nodes_at_depth(buffer, &node.children, nested_depth);
+            if depth == 0 && matches!(node.kind, NodeKind::List { .. }) {
+                // A list is one block; leave breathing room after its last
+                // item without adding blank characters to the projection.
+                if let Some(span) = self.visible_spans(node.source).last()
+                    && let Some(end) = self.char_at(span.end)
+                {
+                    let mut start = buffer.iter_at_offset(end);
+                    if start.backward_char() {
+                        start.set_line_offset(0);
+                        buffer.apply_tag(
+                            &tag(buffer, "rs-block-end"),
+                            &start,
+                            &buffer.iter_at_offset(end),
+                        );
+                    }
+                }
+            }
         }
     }
 }
@@ -327,7 +389,7 @@ mod tests {
     fn native_buffer_projection_tags_selection_history_and_clipboard() {
         use notes_core::editor::{EditOperation, EditRequest};
         gtk::init().unwrap();
-        let view = gtk::TextView::new();
+        let view = decorations::text_view();
         let buffer = view.buffer();
         buffer.set_enable_undo(false);
         let original = "# Tiếng Việt\r\n\r\n**đ😀** and *italic*\r\n";
@@ -428,6 +490,109 @@ mod tests {
         assert_eq!(
             task_session.undo().ok().unwrap().snapshot.body,
             snapshot.body
+        );
+
+        // List markers are drawn outside the text buffer. Typing/deleting
+        // next to a marker uses the same native coordinates and exact source
+        // patch as an undecorated TextView, and copy contains only real text.
+        let list_source = "# Title\n\nA paragraph.\n\n## List\n\n- Tiếng Việt\n- second\n\n7. numbered\n8. last\n";
+        let mut lists = EditorSession::open(list_source.into(), EditorMode::Rich)
+            .ok()
+            .unwrap();
+        let initial = lists.snapshot();
+        assert!(render(&buffer, &initial));
+        assert!(anchors.install(&view, &initial, None, |_| {}));
+        assert_eq!(
+            buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                .as_str(),
+            visible(&initial)
+        );
+        assert_eq!(
+            buffer.char_count(),
+            visible(&initial).chars().count() as i32
+        );
+        assert_eq!(
+            decorations::positions_for_fixture(&view)
+                .iter()
+                .map(|(_, label)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["•", "•", "7.", "8."]
+        );
+        assert_eq!(lists.snapshot().body, list_source);
+        let first = byte_char(
+            visible(&initial),
+            visible(&initial).find("Tiếng Việt").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(anchors.logical(&buffer, first), Some(first));
+        let copied = lists
+            .copy(selection(&initial, first, first + "Tiếng Việt".chars().count() as i32).unwrap())
+            .ok()
+            .unwrap();
+        assert_eq!(copied.plain, "Tiếng Việt");
+        assert!(!copied.markdown.unwrap().contains('•'));
+        let mut native = intent::NativeIntent::default();
+        native.insert(first, "Mới ");
+        buffer.insert(&mut buffer.iter_at_offset(first), "Mới ");
+        let candidate = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+        let (range, inserted) = native.verify(visible(&initial), &candidate).unwrap();
+        let receipt = lists
+            .apply(EditRequest {
+                expected_generation: initial.generation,
+                expected_projection: initial.projection.as_ref().map(|p| p.generation),
+                selection: selection(
+                    &initial,
+                    byte_char(visible(&initial), range.start).unwrap(),
+                    byte_char(visible(&initial), range.end).unwrap(),
+                )
+                .unwrap(),
+                operation: EditOperation::InsertText { text: inserted },
+            })
+            .ok()
+            .unwrap();
+        assert_eq!(
+            receipt.snapshot.body,
+            list_source.replace("Tiếng Việt", "Mới Tiếng Việt")
+        );
+        anchors.clear(&buffer);
+        assert!(render(&buffer, &receipt.snapshot));
+        assert!(anchors.install(&view, &receipt.snapshot, None, |_| {}));
+        assert_eq!(
+            buffer.cursor_position(),
+            first + "Mới ".chars().count() as i32
+        );
+        let (start, end) = anchors.deletion(&buffer, first, first + 1).unwrap();
+        assert_eq!((start, end), (first, first + 1));
+        let receipt = lists
+            .apply(EditRequest {
+                expected_generation: receipt.snapshot.generation,
+                expected_projection: receipt.snapshot.projection.as_ref().map(|p| p.generation),
+                selection: selection(&receipt.snapshot, start, end).unwrap(),
+                operation: EditOperation::DeleteSelection,
+            })
+            .ok()
+            .unwrap();
+        assert_eq!(
+            receipt.snapshot.body,
+            list_source.replace("Tiếng Việt", "ới Tiếng Việt")
+        );
+        lists.undo().ok().unwrap();
+        assert_eq!(lists.undo().ok().unwrap().snapshot.body, list_source);
+        anchors.clear(&buffer);
+        let source = lists.set_mode(EditorMode::Source).ok().unwrap().snapshot;
+        assert!(render(&buffer, &source));
+        assert!(anchors.install(&view, &source, None, |_| {}));
+        assert_eq!(
+            buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                .as_str(),
+            list_source
+        );
+        assert!(decorations::positions_for_fixture(&view).is_empty());
+        assert_eq!(
+            lists.set_mode(EditorMode::Rich).ok().unwrap().snapshot.body,
+            list_source
         );
 
         let context = gtk::glib::MainContext::default();

@@ -158,6 +158,16 @@ fn append_native(shell: &Rc<RefCell<Shell>>, text: &str) {
     let mut iter = buffer.end_iter();
     buffer.insert(&mut iter, text);
     buffer.end_user_action();
+    wait_native_commit(shell);
+}
+
+fn wait_native_commit(shell: &Rc<RefCell<Shell>>) {
+    // Reconciliation deliberately runs outside GTK's mutation signal stack.
+    // Wait only for that event boundary, not for the autosave debounce: callers
+    // still assert a dirty canonical draft before testing pin/save transitions.
+    wait_shell(shell, "commit native buffer action", |shell| {
+        !shell.render_pending && shell.native_action == 0
+    });
 }
 
 fn matching_buttons(root: &gtk::Widget, text: &str, found: &mut Vec<gtk::Button>) {
@@ -174,10 +184,38 @@ fn matching_buttons(root: &gtk::Widget, text: &str, found: &mut Vec<gtk::Button>
     }
 }
 
-fn wait_for_paint(window: &adw::ApplicationWindow) {
+fn named_widget(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    if widget.widget_name() == name {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        child = next.next_sibling();
+        if let Some(found) = named_widget(&next, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn descendants<T: IsA<gtk::Widget> + gtk::glib::object::ObjectType>(
+    widget: &gtk::Widget,
+    found: &mut Vec<T>,
+) {
+    if let Ok(value) = widget.clone().downcast::<T>() {
+        found.push(value);
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        child = next.next_sibling();
+        descendants(&next, found);
+    }
+}
+
+fn wait_for_paint(widget: &impl IsA<gtk::Widget>) {
     let frames = Rc::new(Cell::new(0));
     let observed = frames.clone();
-    window.add_tick_callback(move |_, _| {
+    widget.add_tick_callback(move |_, _| {
         observed.set(observed.get() + 1);
         if observed.get() >= 2 {
             gtk::glib::ControlFlow::Break
@@ -185,11 +223,16 @@ fn wait_for_paint(window: &adw::ApplicationWindow) {
             gtk::glib::ControlFlow::Continue
         }
     });
-    window.queue_draw();
+    widget.queue_draw();
     spin("render actual GTK frames", || frames.get() >= 2);
 }
 
 fn screenshot(shell: &Rc<RefCell<Shell>>, name: &str) {
+    let window = shell.borrow().window.clone();
+    screenshot_widget(&window, name);
+}
+
+fn screenshot_widget(widget: &impl IsA<gtk::Widget>, name: &str) {
     let directory = PathBuf::from(
         env::var_os("RS_NOTES_SCREENSHOT_DIR")
             .expect("visual fixture requires an explicit screenshot directory"),
@@ -197,19 +240,21 @@ fn screenshot(shell: &Rc<RefCell<Shell>>, name: &str) {
     assert!(directory.is_absolute());
     assert!(fs::symlink_metadata(&directory).unwrap().is_dir());
     assert_eq!(directory.canonicalize().unwrap(), directory);
-    let window = shell.borrow().window.clone();
-    wait_for_paint(&window);
-    assert!(window.is_mapped());
-    let (width, height) = (window.width(), window.height());
+    wait_for_paint(widget);
+    assert!(widget.is_mapped());
+    let (width, height) = (widget.width(), widget.height());
     assert!(width > 0 && height > 0);
 
     // Snapshot the actual mapped GTK widget tree and render its GSK node.
     // This is neither an illustration nor a recreated approximation of the UI.
-    let paintable = gtk::WidgetPaintable::new(Some(&window));
+    let paintable = gtk::WidgetPaintable::new(Some(widget));
     let snapshot = gtk::Snapshot::new();
     paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
-    let node = snapshot.to_node().expect("mapped window has a render node");
-    let renderer = window.renderer().expect("native window has a renderer");
+    let node = snapshot.to_node().expect("mapped widget has a render node");
+    let renderer = widget
+        .native()
+        .and_then(|native| native.renderer())
+        .expect("mapped native widget has its actual renderer");
     let viewport = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
     let texture = renderer.render_texture(&node, Some(&viewport));
     assert_eq!((texture.width(), texture.height()), (width, height));
@@ -225,19 +270,6 @@ fn screenshot(shell: &Rc<RefCell<Shell>>, name: &str) {
 }
 
 fn assert_toolbar_fits(shell: &Rc<RefCell<Shell>>) {
-    fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
-        if widget.widget_name() == name {
-            return Some(widget.clone());
-        }
-        let mut child = widget.first_child();
-        while let Some(next) = child {
-            child = next.next_sibling();
-            if let Some(found) = named(&next, name) {
-                return Some(found);
-            }
-        }
-        None
-    }
     fn visit(widget: &gtk::Widget, window: &adw::ApplicationWindow) {
         if widget.is_mapped() && (widget.is::<gtk::Button>() || widget.is::<gtk::MenuButton>()) {
             let bounds = widget
@@ -261,10 +293,104 @@ fn assert_toolbar_fits(shell: &Rc<RefCell<Shell>>) {
     let shell = shell.borrow();
     // The history group is only one part of the toolbar. Include formatting,
     // navigation and overflow controls in the clipping assertion as well.
-    let toolbar = named(shell.window.upcast_ref(), "editor-toolbar")
+    let toolbar = named_widget(shell.window.upcast_ref(), "editor-toolbar")
         .expect("the actual editor toolbar is identified for visual verification");
     assert!(toolbar.is_mapped());
     visit(&toolbar, &shell.window);
+}
+
+fn assert_list_header(list: &gtk::ListBox, text: &str) {
+    let mut index = 0;
+    while let Some(row) = list.row_at_index(index) {
+        if let Some(header) = row.header()
+            && let Ok(label) = header.downcast::<gtk::Label>()
+            && label.text() == text
+        {
+            assert!(
+                label.is_mapped(),
+                "group header must actually be mapped: {text}"
+            );
+            assert!(label.width() > 0 && label.height() > 0);
+            return;
+        }
+        index += 1;
+    }
+    panic!("native list is missing its visible group header: {text}");
+}
+
+fn verify_menu(shell: &Rc<RefCell<Shell>>, name: &str, image: &str) {
+    let window = shell.borrow().window.clone();
+    let menu = named_widget(window.upcast_ref(), name)
+        .unwrap_or_else(|| panic!("missing actual menu: {name}"))
+        .downcast::<gtk::MenuButton>()
+        .expect("menu trigger must be a real GtkMenuButton");
+    assert!(menu.is_mapped() && menu.is_sensitive());
+    menu.popup();
+    let popover = menu.popover().expect("native menu has its actual popover");
+    spin("map the actual native popover", || popover.is_mapped());
+    // GtkPopover is its own native surface. Snapshot that widget directly;
+    // the parent window snapshot need not include a separate Wayland popup.
+    screenshot_widget(&popover, image);
+    assert!(
+        popover.width() <= 360 && popover.height() <= 560,
+        "{name} is too large for compact writing: {} × {}",
+        popover.width(),
+        popover.height()
+    );
+    let mut scrolls = Vec::<gtk::ScrolledWindow>::new();
+    descendants(popover.upcast_ref(), &mut scrolls);
+    assert_eq!(scrolls.len(), 1, "menu has one actual scroll viewport");
+    let scroll = &scrolls[0];
+    let child = scroll.child().expect("menu scroll has content");
+    let content = child
+        .downcast_ref::<gtk::Viewport>()
+        .and_then(gtk::Viewport::child)
+        .unwrap_or(child);
+    let mut expanders = Vec::<gtk::Expander>::new();
+    descendants(&content, &mut expanders);
+    for expander in &expanders {
+        expander.set_expanded(true);
+    }
+    wait_for_paint(&popover);
+    let horizontal = scroll.hadjustment();
+    assert!(horizontal.upper() <= horizontal.page_size() + 1.0);
+    let vertical = scroll.vadjustment();
+    assert!(vertical.page_size() > 0.0);
+    let mut buttons = Vec::<gtk::Button>::new();
+    descendants(&content, &mut buttons);
+    let actions = buttons
+        .into_iter()
+        .filter(gtk::prelude::WidgetExt::is_mapped)
+        .collect::<Vec<_>>();
+    assert!(actions.len() >= 8, "menu must expose its actual actions");
+    for action in &actions {
+        let bounds = action
+            .compute_bounds(&content)
+            .expect("menu action belongs to its scroll content");
+        let maximum = (vertical.upper() - vertical.page_size()).max(vertical.lower());
+        let target =
+            f64::from(bounds.y()) - (vertical.page_size() - f64::from(bounds.height())) / 2.0;
+        vertical.set_value(target.clamp(vertical.lower(), maximum));
+        wait_for_paint(&popover);
+        let visible = action.compute_bounds(scroll).unwrap();
+        assert!(
+            visible.x() >= -1.0
+                && visible.y() >= -1.0
+                && visible.x() + visible.width() <= scroll.width() as f32 + 1.0
+                && visible.y() + visible.height() <= scroll.height() as f32 + 1.0,
+            "{name} action cannot be reached fully by scrolling: {:?} {:?}",
+            action.label(),
+            action.tooltip_text()
+        );
+    }
+    eprintln!(
+        "Actual compact {name}: {} × {}, all {} visible actions reachable by native scrolling",
+        popover.width(),
+        popover.height(),
+        actions.len()
+    );
+    menu.popdown();
+    spin("close actual native popover", || !popover.is_mapped());
 }
 
 fn click_label(root: &impl IsA<gtk::Widget>, text: &str) {
@@ -411,8 +537,10 @@ fn native_shell_edit_search_move_trash_restore() {
     buffer.delete(&mut from, &mut to);
     buffer.insert(&mut buffer.iter_at_offset(first), "ngôn ngữ");
     buffer.end_user_action();
+    wait_native_commit(&shell);
     let replaced = original.replacen("Việt", "ngôn ngữ", 1);
     assert_body(&shell, &replaced);
+    assert!(shell.borrow().draft.as_ref().unwrap().dirty());
     wait_shell(&shell, "autosave grouped native replacement", settled);
     let actions = shell.borrow().editor_actions.clone();
     click_label(&actions, &tr("Undo"));
@@ -879,6 +1007,8 @@ fn native_visual_layout_evidence() {
     });
     screenshot(&shell, "01-wide-light.png");
     assert_toolbar_fits(&shell);
+    assert_list_header(&shell.borrow().list, &tr("Pinned"));
+    assert_list_header(&shell.borrow().list, &tr("Today"));
     assert!(
         !shell.borrow().find_entry.is_mapped(),
         "Find in note should be disclosed on request, not always consume writing space"
@@ -895,6 +1025,7 @@ fn native_visual_layout_evidence() {
     });
     screenshot(&shell, "02-library-light.png");
     assert_toolbar_fits(&shell);
+    assert_list_header(&shell.borrow().browser.sidebar_list, &tr("Folders"));
     sidebar.emit_clicked();
     wait_shell(&shell, "return to two-pane writing", |shell| {
         !shell.browser.sidebar_list.is_mapped()
@@ -912,13 +1043,48 @@ fn native_visual_layout_evidence() {
             && !shell.browser.list_page.is_mapped()
     });
     screenshot(&shell, "04-compact-editor-dark.png");
+    assert_eq!(
+        window.width(),
+        620,
+        "compact layout must honor the requested width"
+    );
+    assert_eq!(window.height(), 720);
     assert_toolbar_fits(&shell);
+    verify_menu(&shell, "format-menu", "08-format-menu-dark.png");
+    verify_menu(&shell, "note-actions", "09-note-menu-dark.png");
+    assert_body(&shell, main_body);
+    let find = named_widget(window.upcast_ref(), "find-in-note")
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    find.emit_clicked();
+    wait_shell(&shell, "open Find only on request", |shell| {
+        shell.find_bar.reveals_child() && shell.find_entry.is_mapped()
+    });
+    let find_entry = shell.borrow().find_entry.clone();
+    find_entry.set_text("ý tưởng");
+    wait_shell(&shell, "paint actual Find matches", |shell| {
+        !shell.find_count.text().is_empty()
+    });
+    assert_body(&shell, main_body);
+    find_entry.emit_by_name::<()>("stop-search", &[]);
+    wait_shell(&shell, "SearchEntry stop-search closes Find", |shell| {
+        !shell.find_bar.reveals_child()
+            && !shell.find_entry.is_mapped()
+            && shell.find_entry.text().is_empty()
+            && shell.find_count.text().is_empty()
+    });
+    assert_body(&shell, main_body);
+    assert!(!shell.borrow().draft.as_ref().unwrap().dirty());
     let back = shell.borrow().browser.back.clone();
     back.emit_clicked();
     wait_shell(&shell, "compact visual list", |shell| {
         shell.browser.list_page.is_mapped() && !shell.browser.editor_page.is_mapped()
     });
     screenshot(&shell, "05-compact-list-dark.png");
+    assert_eq!(window.width(), 620);
+    assert_list_header(&shell.borrow().list, &tr("Pinned"));
+    assert_list_header(&shell.borrow().list, &tr("Today"));
     assert_body(&shell, main_body);
 
     activate_note(&shell, note_id);
@@ -939,7 +1105,7 @@ fn native_visual_layout_evidence() {
         !shell.window.is_visible()
     });
     eprintln!(
-        "Actual GTK visual evidence captured in Vietnamese, light/dark, wide/library/compact/Rich/Source views; real IME, Orca and portal acceptance remain separate"
+        "Actual GTK visual evidence captured in Vietnamese, light/dark, wide/library/620px compact/Rich/Source views and native popovers; grouped headers, reachable menu actions and Find stop-search verified; real IME, Orca and portal acceptance remain separate"
     );
 }
 
@@ -1117,6 +1283,9 @@ fn native_rich_typing_keeps_committed_text() {
     if env::var_os("RS_NOTES_SCREENSHOT_DIR").is_some() {
         screenshot(&shell, "07-rich-typing.png");
     }
+    refused_checkbox_replacement_is_retained(&shell);
+    assert_body(&shell, &canonical);
+    assert_rich_caret(&shell, &format!("{prefix}{replacement}"));
     let window = shell.borrow().window.clone();
     window.close();
     wait_shell(&shell, "close the Rich input fixture", |shell| {
@@ -1175,4 +1344,121 @@ fn assert_rich_caret(shell: &Rc<RefCell<Shell>>, authored: &str) {
         buffer.cursor_position(),
         i32::try_from(authored.chars().count()).unwrap()
     );
+}
+
+fn refused_checkbox_replacement_is_retained(shell: &Rc<RefCell<Shell>>) {
+    let original = shell.borrow().draft.as_ref().unwrap().body();
+    let formatting = shell.borrow().format_actions.clone();
+    click_label(&formatting, &tr("Checklist"));
+    wait_shell(
+        shell,
+        "render a real checkbox before refusal coverage",
+        settled,
+    );
+    let canonical = shell.borrow().draft.as_ref().unwrap().body();
+    assert_ne!(canonical, original);
+    let buffer = shell.borrow().text.buffer();
+    assert!(
+        (0..buffer.char_count())
+            .any(|offset| buffer.iter_at_offset(offset).child_anchor().is_some()),
+        "refusal must involve an actual native checkbox anchor"
+    );
+    let existing = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+    buffer.select_range(&buffer.end_iter(), &buffer.start_iter());
+    let replacement = "Đoạn nhập chưa áp dụng 🧭";
+    buffer.begin_user_action();
+    buffer.delete_selection(true, true);
+    buffer.end_user_action();
+    // No idle/preflight between these groups: the rejected deletion must not
+    // authorize the insertion half of the same native replacement.
+    buffer.begin_user_action();
+    buffer.insert_interactive_at_cursor(replacement, true);
+    buffer.end_user_action();
+    spin("retain refused checkbox selection replacement", || {
+        let shell = shell.borrow();
+        assert!(!shell.failed);
+        assert_eq!(shell.draft.as_ref().unwrap().body(), canonical);
+        !shell.render_pending
+            && shell.native_action == 0
+            && shell.rejected_input.is_some()
+            && !shell.text.is_editable()
+    });
+    let retained = shell.borrow().rejected_input.clone().unwrap();
+    assert!(retained.contains(existing.as_str()));
+    assert!(retained.contains(replacement));
+
+    // Only explicit native dialog responses may resolve retained input. Keep
+    // must preserve it exactly; Copy and continue must supply exactly that text.
+    let review = shell.borrow().browser.copy_rejected.clone();
+    review.emit_clicked();
+    let dialog = retained_input_dialog(shell);
+    choose_response(&dialog, "keep");
+    spin("keep retained text after closing its review", || {
+        let shell = shell.borrow();
+        !shell.browser.dialog_pending && shell.window.visible_dialog().is_none()
+    });
+    assert_eq!(
+        shell.borrow().rejected_input.as_deref(),
+        Some(retained.as_str())
+    );
+    assert_body(shell, &canonical);
+    review.emit_clicked();
+    let dialog = retained_input_dialog(shell);
+    choose_response(&dialog, "copy");
+    wait_shell(
+        shell,
+        "explicitly copy retained text and continue",
+        |shell| {
+            settled(shell)
+                && shell.text.is_editable()
+                && !shell.browser.dialog_pending
+                && shell.window.visible_dialog().is_none()
+        },
+    );
+    assert_body(shell, &canonical);
+    let copied = Rc::new(RefCell::new(None));
+    let observed = copied.clone();
+    shell
+        .borrow()
+        .text
+        .clipboard()
+        .read_text_async(None::<&gtk::gio::Cancellable>, move |result| {
+            *observed.borrow_mut() = Some(result)
+        });
+    spin("read explicitly copied retained text", || {
+        copied.borrow().is_some()
+    });
+    assert_eq!(
+        copied.borrow_mut().take().unwrap().unwrap().as_deref(),
+        Some(retained.as_str())
+    );
+
+    // The refused replacement and its review must not create editor history.
+    // Undo therefore removes only the deliberate checklist formatting above.
+    let actions = shell.borrow().editor_actions.clone();
+    click_label(&actions, &tr("Undo"));
+    wait_shell(shell, "restore the note after refusal coverage", settled);
+    assert_body(shell, &original);
+    eprintln!(
+        "Refused checkbox replacement retained all input across split groups; Keep preserved it and explicit Copy and continue supplied the exact text without changing canonical history"
+    );
+}
+
+fn retained_input_dialog(shell: &Rc<RefCell<Shell>>) -> adw::AlertDialog {
+    spin("show native retained-text review", || {
+        let shell = shell.borrow();
+        assert!(shell.rejected_input.is_some());
+        shell.browser.dialog_pending
+            && shell
+                .window
+                .visible_dialog()
+                .is_some_and(|dialog| dialog.is_mapped())
+    });
+    shell
+        .borrow()
+        .window
+        .visible_dialog()
+        .unwrap()
+        .downcast::<adw::AlertDialog>()
+        .expect("expected the real retained-text review dialog")
 }

@@ -2,7 +2,7 @@
 //! GTK object replacement characters are view-only. Logical offsets
 //! exclude anchors, and a native deletion spanning an anchor is refused.
 
-use super::{PaintMap, byte_char, visible};
+use super::{PaintMap, byte_char, decorations, visible};
 use gtk::prelude::*;
 use notes_core::{
     api::ProjectionGeneration,
@@ -74,6 +74,7 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Anchors {
     entries: Vec<Entry>,
+    decorated_view: Option<gtk::glib::WeakRef<gtk::TextView>>,
 }
 
 fn logical_offset(positions: &[i32], native: i32) -> Option<i32> {
@@ -177,6 +178,9 @@ impl Anchors {
     /// Called only under render guard. Remove object characters, never
     /// neighboring literal text. Preserve checkbox focus when possible.
     pub(crate) fn clear(&mut self, buffer: &gtk::TextBuffer) -> Option<NodeId> {
+        if let Some(view) = self.decorated_view.take().and_then(|view| view.upgrade()) {
+            decorations::clear(&view);
+        }
         let focus = self
             .entries
             .iter()
@@ -202,15 +206,19 @@ impl Anchors {
         callback: impl Fn(TaskAction) + Clone + 'static,
     ) -> bool {
         let Some(projection) = &snapshot.projection else {
+            decorations::clear(view);
             return true;
         };
         let buffer = view.buffer();
         for task in tasks(snapshot).into_iter().rev() {
             let mut iter = buffer.iter_at_offset(task.position);
             let anchor = buffer.create_child_anchor(&mut iter);
-            let button = gtk::CheckButton::with_label(&crate::i18n::tr("Task"));
+            let button = gtk::CheckButton::new();
             button.set_active(task.checked);
             button.set_tooltip_text(Some(&crate::i18n::tr("Toggle checklist item")));
+            button.update_property(&[gtk::accessible::Property::Label(&crate::i18n::tr(
+                "Toggle checklist item",
+            ))]);
             let action = TaskAction {
                 projection: projection.generation,
                 id: task.id,
@@ -226,6 +234,15 @@ impl Anchors {
             });
         }
         let positions = self.positions(&buffer);
+        let markers = decorations::markers(snapshot)
+            .into_iter()
+            .filter_map(|mut marker| {
+                marker.position = native_offset(&positions, marker.position)?;
+                Some(marker)
+            })
+            .collect();
+        decorations::install(view, markers);
+        self.decorated_view = Some(view.downgrade());
         let text = visible(snapshot);
         let Some(anchor) = byte_char(text, snapshot.selection.anchor)
             .and_then(|offset| native_offset(&positions, offset))

@@ -32,6 +32,9 @@ pub(super) fn menu_item(button: &gtk::Button) {
     button.set_hexpand(true);
     if let Some(label) = button.child().and_downcast::<gtk::Label>() {
         label.set_xalign(0.0);
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_max_width_chars(30);
     }
 }
 

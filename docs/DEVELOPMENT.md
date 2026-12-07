@@ -167,7 +167,13 @@ Expected files after all capture paths complete are:
 | `05-compact-list-dark.png` | Compact note list after Back |
 | `06-source-dark.png` | Markdown Source mode in the wide layout |
 | `07-rich-typing.png` | Committed Rich input after rapid typing and repeated Enter |
+| `08-format-menu-dark.png` | Actual native formatting popover at compact width |
+| `09-note-menu-dark.png` | Actual native note-actions popover at compact width |
 | `commit.txt` | Checkout revision recorded by the script |
+
+The visual fixture also checks visible group headers, an actual 620px compact
+window, menu scrolling and action reachability, and Find dismissal without
+changing Markdown. Popover images snapshot their own native surfaces.
 
 The **Workspace build, lint and tests** CI job invokes the script and retains
 available captures as `rs-notes-ui-<head-sha>` for 14 days, including after a
@@ -177,10 +183,11 @@ the tested temporary merge commit as well as the PR head in the artifact name.
 For local dirty worktrees, record the diff separately because `commit.txt`
 identifies HEAD, not uncommitted changes.
 
-Fresh CI execution, PNG generation and visual review for this UI refinement
-are pending. Inspect actual images for typography, spacing, clipping, focus
-visibility and translated labels before accepting the presentation. The
-fixture's layout assertions alone do not establish that the design is good.
+Record fresh CI execution, PNG generation and visual-review results in the
+candidate PR, with exact revision and artifact links. Inspect actual images
+for typography, spacing, clipping, focus visibility and translated labels
+before accepting the presentation. The fixture's layout assertions alone do
+not establish that the design is good.
 
 ### Reference-host acceptance
 

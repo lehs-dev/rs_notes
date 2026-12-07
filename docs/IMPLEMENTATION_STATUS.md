@@ -95,6 +95,12 @@ Formatting, note actions and sort choices use grouped native menus rather than
 permanent rows of controls. The editor retains its safety and recovery actions
 when a draft or rejected input needs attention.
 
+Native breakpoints select the pane layout before allocation, and GTK header
+callbacks display the pinned/date/folder groups. Rich headings and paragraphs
+have distinct spacing. Bullet and ordered-list markers are drawn beside the
+native text without adding buffer characters, clipboard text or source edits;
+checkboxes retain their accessible names without an extra visible label.
+
 Rich input repairs preserve typed boundary spaces/tabs through exact checked
 Markdown references, retain edge whitespace when removing inline marks, and
 keep an authoring caret after Enter and repeated Enter. Native input handling
@@ -106,17 +112,17 @@ report had the same cause.
 
 [`scripts/test-native.sh`](../scripts/test-native.sh) now runs four isolated
 fixtures: native editor, Rich input actions, application lifecycle and visual
-layout. It retains seven expected PNG views of actual GTK widgets and a
+layout. It retains nine expected PNG views of actual GTK widgets and a
 `commit.txt`; CI is configured to upload available images as
 `rs-notes-ui-<head-sha>`. See the
 [native guide](DEVELOPMENT.md#native-editor-verification) for exact test names,
 capture paths and failure handling.
 
-**Current evidence status for this refinement: fresh CI execution, screenshot
-generation and visual review are pending.** Record the exact candidate,
-observed core/workspace counts, all four native fixture results, images and
-Flatpak result before handoff. Previous successful runs predate the new UI and
-input changes. Screenshots and automated GTK assertions do not close manual
+**Candidate evidence is recorded in [PR #12](https://github.com/lehs-dev/rs_notes/pull/12).**
+Use its exact revision, observed core/workspace counts, all four native fixture
+results, reviewed images and Flatpak result. Earlier baseline runs do not
+establish results for a later UI or input revision. Screenshots and automated
+GTK assertions do not close manual
 Vietnamese IME, Orca, external clipboard or real Flatpak portal acceptance.
 The application remains a development preview.
 
@@ -131,7 +137,7 @@ corresponding acceptance scenario has passed on the release environment.
 | FR-004,015,016: trash and restore | Soft delete, read-only trash preview, restore, permanent delete and empty-trash confirmation | Run GUI/disk/restart checks; 30-day expiry relies on the documented conservative clock policy |
 | FR-005–007: list, title, preview | Title/preview/date rows, stable-ID selection, loading/empty/error and partial-summary notices | Verify display after reorder, failure and large/deep Source notes |
 | FR-008,026: search | Search revealed through the list header/Ctrl+K, debounced query identity, explicit degraded/partial results and rebuild action | Verify GUI freshness and performance; notes lacking a safe rendered summary are reported as omitted from search |
-| FR-009,025: layout and focus | Default list/editor layout, optional library sidebar/drawer, compact Back and focus controls, grouped native action menus | Fresh actual-GTK captures and visual review pending; exercise dirty text, caret, selection, undo and scaled/translatable labels across layouts |
+| FR-009,025: layout and focus | Default list/editor layout, optional library sidebar/drawer, compact Back and focus controls, grouped native action menus | Review exact-candidate GTK captures and native results in PR #12; exercise dirty text, caret, selection, undo and scaled/translatable labels across layouts |
 | FR-010: appearance | System/Light/Dark settings through core persistence | Verify actual theme changes and readable controls on GNOME |
 | FR-011,012: folders and moves | Nested sidebar, create/rename/move/delete folder, note destination dialog and flush gates | Verify cycle/collision errors, partial folder deletion, moved-note history and fallback restore |
 | FR-013,014: pin and sort | Pin/unpin, deterministic sort choices, pinned/date groups | Verify local calendar groups, stable-ID selection and unchanged content-edit timestamps |

@@ -7,9 +7,10 @@ Presentation refinement authorized by the user on 2026-12-08: quieter default
 list/editor layout, an optional library pane, search controls shown on request,
 and grouped native action menus. This updates the presentation defaults in
 sections 2–5 and 8 within the existing product and data contracts. Actual
-screenshots and visual review of the implementation are pending; authorization
-to make this refinement is not acceptance of its final appearance or closure
-of native editor, accessibility, portal or release gates.
+screenshots and visual review are tracked for each candidate in
+[PR #12](https://github.com/lehs-dev/rs_notes/pull/12); authorization to make
+this refinement is separate from closure of native editor, accessibility,
+portal or release gates.
 
 ## 1. User and primary flows
 Single personal user, keyboard/mouse/touchpad, Linux GNOME/Wayland. No onboarding account, network requirement or collaboration. Core journey: launch → choose folder or All Notes → create/open note → type/format → autosave → search/move/pin → delete/restore. Secondary journeys: change editor mode, import/export, change library location, recover from failures. Preserve user data before navigation convenience.

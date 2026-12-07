@@ -88,9 +88,10 @@ stay out of the writing area until requested. Formatting and less frequent
 note actions are grouped in native menus, with a compact editor toolbar and
 accessible labels. **Ctrl+Shift+F** enters or leaves focus mode.
 
-This refinement follows the requested quieter interface. Its current native
-screenshots and visual review are still pending; the layout is part of the
-development preview, not a completed design acceptance claim.
+This refinement follows the requested quieter interface. Candidate-specific
+native screenshots, visual review and build results are recorded in
+[the integration PR](https://github.com/lehs-dev/rs_notes/pull/12). The layout
+remains part of the development preview; reference-host acceptance is separate.
 
 To test without touching existing notes or settings, launch a separate process
 with disposable XDG directories as shown in the
@@ -147,8 +148,7 @@ editor buffers and clipboard, real Rich input actions, application lifecycle,
 and visual layout. The script retains PNG captures of actual GTK widgets and
 the checkout commit. CI is configured to upload them as
 `rs-notes-ui-<head-sha>`; artifacts can also be retained after a failing fixture,
-so check the run result as well as the images. New-interface CI and screenshot
-results are pending. See the
+so check the run result as well as the images for the exact revision. See the
 [native verification guide](docs/DEVELOPMENT.md#native-editor-verification)
 for capture filenames, execution details and remaining GNOME acceptance checks.
 

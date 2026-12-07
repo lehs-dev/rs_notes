@@ -286,6 +286,7 @@ impl Shell {
     }
 
     fn request_quit(&mut self) {
+        self.flush_native_input();
         if self.browser.dialog_pending {
             return;
         }
@@ -376,6 +377,7 @@ impl Shell {
     }
 
     fn queue(&mut self, action: Action) {
+        self.flush_native_input();
         if self.rejected_input.is_some()
             || self.render_pending
             || self.native_action != 0
@@ -2304,6 +2306,7 @@ fn present_shell(
         .tooltip_text(tr("Note actions"))
         .build();
     note_menu.add_css_class("flat");
+    note_menu.set_widget_name("note-actions");
     let note_popover = gtk::Popover::new();
     let note_content = chrome::popover_body();
     let mode_button = button("Rich mode");
@@ -2336,7 +2339,13 @@ fn present_shell(
         &note_popover,
         &[&browser.delete_note, &browser.purge, &discard_ram],
     );
-    note_popover.set_child(Some(&note_content));
+    let note_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(460)
+        .propagate_natural_height(true)
+        .child(&note_content)
+        .build();
+    note_popover.set_child(Some(&note_scroll));
     note_menu.set_popover(Some(&note_popover));
     editor_toolbar.append(&note_menu);
     editor_page.append(&editor_toolbar);
@@ -2375,7 +2384,7 @@ fn present_shell(
     input_banner.append(&copy_rejected);
     input_banner.set_visible(false);
     editor_page.append(&input_banner);
-    let text = gtk::TextView::new();
+    let text = crate::editor::decorations::text_view();
     text.add_css_class("rs-editor-text");
     text.set_monospace(true);
     text.set_left_margin(36);
@@ -2951,6 +2960,7 @@ fn present_shell(
     }
     wire_input(&shell);
     dialogs::wire_management(&shell);
+    management::install_breakpoints(&shell);
     shell.borrow_mut().submit(
         RequestScope::App,
         Command::GetCapabilities,

@@ -11,6 +11,13 @@ pub(super) enum Page {
     Editor,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResponsiveSize {
+    Compact,
+    Medium,
+    Wide,
+}
+
 pub(super) struct NoteRow {
     pub(super) id: NoteId,
     pub(super) title: Option<String>,
@@ -145,7 +152,8 @@ pub(super) struct Browser {
     pub(super) page: Page,
     focus_mode: bool,
     show_sidebar: bool,
-    layout: Option<(i32, Page, bool, bool)>,
+    responsive_size: Rc<Cell<ResponsiveSize>>,
+    layout: Option<(ResponsiveSize, Page, bool, bool)>,
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
@@ -162,6 +170,63 @@ fn label(text: &str, class: &str) -> gtk::Label {
         label.add_css_class(class);
     }
     label
+}
+
+fn set_section_headers(list: &gtk::ListBox, headers: Vec<Option<gtk::Widget>>) {
+    // GtkListBox owns header parenting and mapping only through its header
+    // callback. Extra nonselectable rows would change the note/index mapping.
+    list.set_header_func(move |row, _| {
+        let header = usize::try_from(row.index())
+            .ok()
+            .and_then(|index| headers.get(index))
+            .and_then(Option::as_ref);
+        if row.header().as_ref() != header {
+            row.set_header(header);
+        }
+    });
+}
+
+pub(super) fn install_breakpoints(shell: &Rc<RefCell<Shell>>) {
+    let (window, responsive_size) = {
+        let shell = shell.borrow();
+        (shell.window.clone(), shell.browser.responsive_size.clone())
+    };
+    // Adw windows with breakpoints stop deriving their minimum size from the
+    // current child layout. Declare the smallest supported compact window.
+    window.set_size_request(420, 360);
+    let medium = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        1099.0,
+        adw::LengthUnit::Px,
+    ));
+    let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        699.0,
+        adw::LengthUnit::Px,
+    ));
+    let compact_match = compact.clone();
+    let weak = Rc::downgrade(shell);
+    window.connect_current_breakpoint_notify(move |window| {
+        // Adw chooses the final matching breakpoint before allocating its
+        // child. Never wait for a tick to inspect the old allocated width.
+        let size = match window.current_breakpoint() {
+            Some(current) if current == compact_match => ResponsiveSize::Compact,
+            Some(_) => ResponsiveSize::Medium,
+            None => ResponsiveSize::Wide,
+        };
+        // Retain the request even if an IME/native action or a current borrow
+        // prevents applying it now. The normal tick retries apply_layout.
+        responsive_size.set(size);
+        if let Some(shell) = weak.upgrade()
+            && let Ok(mut shell) = shell.try_borrow_mut()
+        {
+            shell.apply_layout();
+        }
+    });
+    // Only the last matching breakpoint is active, so compact follows medium.
+    window.add_breakpoint(medium);
+    window.add_breakpoint(compact);
+    shell.borrow_mut().apply_layout();
 }
 
 impl Browser {
@@ -397,6 +462,7 @@ impl Browser {
             page: Page::List,
             focus_mode: false,
             show_sidebar: false,
+            responsive_size: Rc::new(Cell::new(ResponsiveSize::Wide)),
             layout: None,
         }
     }
@@ -468,7 +534,7 @@ impl Shell {
         }
         self.browser.page = Page::List;
         self.leave_focus();
-        if self.window.width() < 1100 {
+        if self.browser.responsive_size.get() != ResponsiveSize::Wide {
             self.browser.show_sidebar = false;
         }
         self.browser.search.set_visible(true);
@@ -561,6 +627,7 @@ impl Shell {
     }
 
     pub(super) fn show_sidebar(&mut self) {
+        self.browser.sidebar_list.unset_header_func();
         self.browser.sidebar_list.remove_all();
         self.browser.sidebar_rows.clear();
         let Some(catalog) = &self.browser.catalog else {
@@ -611,6 +678,7 @@ impl Shell {
             0,
         ));
         let mut folder_heading = false;
+        let mut headers = Vec::with_capacity(rows.len());
         for (index, (collection, name, path, icon, count, depth)) in rows.into_iter().enumerate() {
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             content.set_margin_top(9);
@@ -636,23 +704,26 @@ impl Shell {
                 note_count(count)
             ))]);
             self.browser.sidebar_list.append(&row);
-            if matches!(collection, Collection::Folder(_)) && !folder_heading {
+            let header = if matches!(collection, Collection::Folder(_)) && !folder_heading {
                 let header = label(&tr("Folders"), "rs-section-heading");
                 header.add_css_class("caption");
                 header.add_css_class("dim-label");
                 header.set_margin_top(18);
                 header.set_margin_bottom(6);
                 header.set_margin_start(10);
-                row.set_header(Some(&header));
                 folder_heading = true;
+                Some(header.upcast::<gtk::Widget>())
             } else if collection == Collection::Trash {
                 let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
                 separator.set_margin_top(12);
                 separator.set_margin_bottom(12);
                 separator.set_margin_start(10);
                 separator.set_margin_end(10);
-                row.set_header(Some(&separator));
-            }
+                Some(separator.upcast::<gtk::Widget>())
+            } else {
+                None
+            };
+            headers.push(header);
             self.browser.sidebar_rows.push(collection);
             if collection == self.browser.state.collection {
                 self.browser.sidebar_list.select_row(
@@ -663,6 +734,7 @@ impl Shell {
                 );
             }
         }
+        set_section_headers(&self.browser.sidebar_list, headers);
         self.update_collection_title();
     }
 
@@ -758,8 +830,10 @@ impl Shell {
 
     pub(super) fn show_rows(&mut self, rows: Vec<NoteRow>) {
         let selected = self.selected_note_id();
+        self.list.unset_header_func();
         self.list.remove_all();
         let mut group = String::new();
+        let mut headers = Vec::with_capacity(rows.len());
         for (index, note) in rows.iter().enumerate() {
             let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
             content.set_halign(gtk::Align::Fill);
@@ -873,20 +947,24 @@ impl Shell {
                 String::new()
             };
             self.list.append(&row);
-            if next_group != group && !next_group.is_empty() {
+            let header = if next_group != group && !next_group.is_empty() {
                 let header = label(&next_group, "rs-section-heading");
                 header.add_css_class("heading");
                 header.set_margin_top(18);
                 header.set_margin_bottom(8);
                 header.set_margin_start(14);
-                row.set_header(Some(&header));
-            }
+                Some(header.upcast::<gtk::Widget>())
+            } else {
+                None
+            };
+            headers.push(header);
             group = next_group;
             if selected == Some(note.id) {
                 self.list
                     .select_row(self.list.row_at_index(index as i32).as_ref());
             }
         }
+        set_section_headers(&self.list, headers);
         self.browser.empty.set_visible(rows.is_empty());
         let text = if self.library.is_none() {
             "Open or create a library to begin."
@@ -1256,14 +1334,7 @@ impl Shell {
         if self.preedit.get() || self.native_action != 0 {
             return;
         }
-        let width = self.window.width();
-        let size = if width < 700 {
-            0
-        } else if width < 1100 {
-            1
-        } else {
-            2
-        };
+        let size = self.browser.responsive_size.get();
         let current = (
             size,
             self.browser.page,
@@ -1275,7 +1346,7 @@ impl Shell {
         }
         self.browser.layout = Some(current);
         let focus = self.browser.focus_mode;
-        let compact = size == 0;
+        let compact = size == ResponsiveSize::Compact;
         let sidebar_shown = !focus
             && if compact {
                 self.browser.page == Page::Library
@@ -1284,7 +1355,9 @@ impl Shell {
             };
         // A drawer below the wide breakpoint prevents the library's minimum
         // width from squeezing the document or blocking compact navigation.
-        self.browser.split_view.set_collapsed(size < 2);
+        self.browser
+            .split_view
+            .set_collapsed(size != ResponsiveSize::Wide);
         self.browser.split_view.set_show_sidebar(sidebar_shown);
         self.browser
             .list_page
@@ -1318,7 +1391,7 @@ impl Shell {
     }
 
     pub(super) fn sidebar_visibility_changed(&mut self, visible: bool) {
-        if self.window.width() < 700 {
+        if self.browser.responsive_size.get() == ResponsiveSize::Compact {
             if visible {
                 self.browser.page = Page::Library;
             } else if self.browser.page == Page::Library {
@@ -1337,7 +1410,7 @@ impl Shell {
             return;
         }
         self.browser.focus_mode = false;
-        if self.window.width() < 700 {
+        if self.browser.responsive_size.get() == ResponsiveSize::Compact {
             self.browser.page = if self.browser.page == Page::Library {
                 Page::List
             } else {

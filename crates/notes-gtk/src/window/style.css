@@ -9,6 +9,7 @@
 .rs-collection-header { padding: 0; }
 .rs-collection-title { font-size: 1.35em; font-weight: 700; }
 .rs-collection-count { font-size: 0.85em; opacity: 0.65; }
+.rs-notes { background-color: transparent; }
 .rs-section-heading {
   font-size: 0.85em;
   font-weight: 700;
@@ -37,8 +38,10 @@
   padding: 6px 16px;
   border-bottom: 1px solid alpha(currentColor, 0.06);
 }
-.rs-editor-toolbar button,
-.rs-editor-toolbar menubutton > button {
+.rs-editor-toolbar > button,
+.rs-editor-toolbar > menubutton > button,
+.rs-editor-toolbar > .rs-tool-group > button,
+.rs-editor-toolbar > .rs-tool-group > menubutton > button {
   min-width: 26px;
   min-height: 26px;
   padding: 5px;
