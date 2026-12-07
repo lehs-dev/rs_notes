@@ -175,6 +175,13 @@ The visual fixture also checks visible group headers, an actual 620px compact
 window, menu scrolling and action reachability, and Find dismissal without
 changing Markdown. Popover images snapshot their own native surfaces.
 
+When headless Weston supplies no input seat, the fixture temporarily disables
+popover autohide to map the actual menu surface, then restores it after closing.
+The log identifies this setup: geometry and scrolling are exercised, while
+outside-click dismissal and input grabbing require the reference host. The
+Rich selection-replacement fixture likewise logs whether it used the real
+IMContext commit path or explicit native split user-action groups.
+
 The **Workspace build, lint and tests** CI job invokes the script and retains
 available captures as `rs-notes-ui-<head-sha>` for 14 days, including after a
 failure. Check all four fixture outcomes and the expected images; a partial

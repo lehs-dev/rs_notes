@@ -549,8 +549,12 @@ mod tests {
                 .unwrap(),
                 operation: EditOperation::InsertText { text: inserted },
             })
-            .ok()
-            .unwrap();
+            .unwrap_or_else(|error| {
+                panic!(
+                    "native list insertion rejected: {:?}; retained {:?}",
+                    error.code, error.recovery_candidate
+                )
+            });
         assert_eq!(
             receipt.snapshot.body,
             list_source.replace("Tiếng Việt", "Mới Tiếng Việt")
@@ -571,8 +575,12 @@ mod tests {
                 selection: selection(&receipt.snapshot, start, end).unwrap(),
                 operation: EditOperation::DeleteSelection,
             })
-            .ok()
-            .unwrap();
+            .unwrap_or_else(|error| {
+                panic!(
+                    "native list deletion rejected: {:?}; retained {:?}",
+                    error.code, error.recovery_candidate
+                )
+            });
         assert_eq!(
             receipt.snapshot.body,
             list_source.replace("Tiếng Việt", "ới Tiếng Việt")

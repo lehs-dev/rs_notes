@@ -306,6 +306,94 @@ fn excessive_empty_paragraphs_fall_back_without_changing_source() {
 }
 
 #[test]
+fn typing_at_list_item_start_uses_its_literal_source_boundary() {
+    let body =
+        "# Title\n\nA paragraph.\n\n## List\n\n- Tiếng Việt\n- second\n\n7. numbered\n8. last\n";
+    let mut session = rich(body);
+    let snapshot = session.snapshot();
+    let at = snapshot
+        .projection
+        .as_ref()
+        .unwrap()
+        .visible_text
+        .find("Tiếng Việt")
+        .unwrap();
+    let result = apply(
+        &mut session,
+        at,
+        at,
+        EditOperation::InsertText {
+            text: "Mới ".into(),
+        },
+    );
+    let receipt = result.unwrap_or_else(|error| {
+        panic!(
+            "first list literal insertion rejected: {:?}; retained {:?}",
+            error.code, error.recovery_candidate
+        )
+    });
+    assert_eq!(
+        receipt.snapshot.body,
+        body.replace("Tiếng Việt", "Mới Tiếng Việt")
+    );
+    let receipt = ok(apply(
+        &mut session,
+        at,
+        at + 1,
+        EditOperation::DeleteSelection,
+    ));
+    assert_eq!(
+        receipt.snapshot.body,
+        body.replace("Tiếng Việt", "ới Tiếng Việt")
+    );
+    ok(session.undo());
+    assert_eq!(ok(session.undo()).snapshot.body, body);
+
+    for (body, target) in [
+        ("paragraph\n\n## Title\n", "Title"),
+        ("paragraph\r\n\r\n> quoted\r\n", "quoted"),
+        ("paragraph\n\n3. numbered\n", "numbered"),
+        ("paragraph\n\n**bold**\n", "bold"),
+        ("- first\n- second\n", "second"),
+        ("- first\n  - nested\n", "nested"),
+        ("first  \n**second**", "second"),
+    ] {
+        let mut session = rich(body);
+        let snapshot = session.snapshot();
+        let projection = snapshot.projection.as_ref().unwrap();
+        let at = projection.visible_text.find(target).unwrap();
+        let raw =
+            super::mapping::to_source(body, projection, ByteRange { start: at, end: at }).unwrap();
+        assert_eq!(
+            raw,
+            ByteRange {
+                start: body.find(target).unwrap(),
+                end: body.find(target).unwrap()
+            }
+        );
+        let result = apply(
+            &mut session,
+            at,
+            at,
+            EditOperation::InsertText {
+                text: "Mới ".into(),
+            },
+        );
+        let receipt = result.unwrap_or_else(|error| {
+            panic!(
+                "line-start insertion in {body:?} rejected: {:?}; retained {:?}",
+                error.code, error.recovery_candidate
+            )
+        });
+        assert_eq!(
+            receipt.snapshot.body,
+            body.replace(target, &format!("Mới {target}"))
+        );
+        assert_eq!(ok(session.undo()).snapshot.body, body);
+    }
+}
+
+#[test]
 fn no_edit_open_switch_and_close_preserves_fixture_bytes() {
     for body in [
         "",

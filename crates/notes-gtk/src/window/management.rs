@@ -207,8 +207,9 @@ pub(super) fn install_breakpoints(shell: &Rc<RefCell<Shell>>) {
     let compact_match = compact.clone();
     let weak = Rc::downgrade(shell);
     window.connect_current_breakpoint_notify(move |window| {
-        // Adw chooses the final matching breakpoint before allocating its
-        // child. Never wait for a tick to inspect the old allocated width.
+        // Adw snapshots the previous layout before transitioning, then chooses
+        // this breakpoint for the next child allocation. Use that choice,
+        // never a tick reading the previous allocated width.
         let size = match window.current_breakpoint() {
             Some(current) if current == compact_match => ResponsiveSize::Compact,
             Some(_) => ResponsiveSize::Medium,
@@ -416,7 +417,11 @@ impl Browser {
         split_view.set_min_sidebar_width(220.0);
         split_view.set_max_sidebar_width(260.0);
         split_view.set_sidebar_width_fraction(0.2);
+        // Browser owns visibility in every layout. Collapsing/uncollapsing
+        // must not automatically reopen the library between our updates.
+        split_view.set_pin_sidebar(true);
         split_view.set_show_sidebar(false);
+        sidebar.set_visible(false);
         split_view.set_sidebar(Some(&sidebar));
         Self {
             state: Collections::default(),
@@ -1353,6 +1358,11 @@ impl Shell {
             } else {
                 self.browser.show_sidebar
             };
+        // Adw 1.9 snapshots the old layout before breakpoint setters/signals.
+        // Its uncollapsed allocator still gives the closed sidebar bin the
+        // remaining width, which can be zero at the content minimum. Keep the
+        // closed child out of layout so its margins cannot receive negatives.
+        self.browser.sidebar.set_visible(sidebar_shown);
         // A drawer below the wide breakpoint prevents the library's minimum
         // width from squeezing the document or blocking compact navigation.
         self.browser

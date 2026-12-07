@@ -242,6 +242,13 @@ fn screenshot_widget(widget: &impl IsA<gtk::Widget>, name: &str) {
     assert_eq!(directory.canonicalize().unwrap(), directory);
     wait_for_paint(widget);
     assert!(widget.is_mapped());
+    let native = widget
+        .native()
+        .expect("mapped widget has its native surface");
+    assert!(
+        native.surface().is_some_and(|surface| surface.is_mapped()),
+        "screenshots require a genuinely mapped native surface"
+    );
     let (width, height) = (widget.width(), widget.height());
     assert!(width > 0 && height > 0);
 
@@ -251,9 +258,8 @@ fn screenshot_widget(widget: &impl IsA<gtk::Widget>, name: &str) {
     let snapshot = gtk::Snapshot::new();
     paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
     let node = snapshot.to_node().expect("mapped widget has a render node");
-    let renderer = widget
-        .native()
-        .and_then(|native| native.renderer())
+    let renderer = native
+        .renderer()
         .expect("mapped native widget has its actual renderer");
     let viewport = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
     let texture = renderer.render_texture(&node, Some(&viewport));
@@ -325,9 +331,24 @@ fn verify_menu(shell: &Rc<RefCell<Shell>>, name: &str, image: &str) {
         .downcast::<gtk::MenuButton>()
         .expect("menu trigger must be a real GtkMenuButton");
     assert!(menu.is_mapped() && menu.is_sensitive());
-    menu.popup();
     let popover = menu.popover().expect("native menu has its actual popover");
-    spin("map the actual native popover", || popover.is_mapped());
+    let original_autohide = popover.is_autohide();
+    let seatless = gtk::prelude::WidgetExt::display(&window)
+        .default_seat()
+        .is_none();
+    if seatless {
+        // GTK Wayland cannot map an autohide popup without an input seat.
+        // Keep its real content, sizing and renderer, but make this fixture's
+        // programmatically opened surface non-grabbing. Production is unchanged.
+        popover.set_autohide(false);
+        eprintln!(
+            "Seatless {name} geometry fixture: temporarily disabled autohide; outside-click dismissal and input grabs are NOT exercised"
+        );
+    }
+    menu.popup();
+    spin("map the actual native popover", || {
+        popover.is_mapped() && popover.surface().is_some_and(|surface| surface.is_mapped())
+    });
     // GtkPopover is its own native surface. Snapshot that widget directly;
     // the parent window snapshot need not include a separate Wayland popup.
     screenshot_widget(&popover, image);
@@ -391,6 +412,10 @@ fn verify_menu(shell: &Rc<RefCell<Shell>>, name: &str, image: &str) {
     );
     menu.popdown();
     spin("close actual native popover", || !popover.is_mapped());
+    if seatless {
+        popover.set_autohide(original_autohide);
+        assert_eq!(popover.is_autohide(), original_autohide);
+    }
 }
 
 fn click_label(root: &impl IsA<gtk::Widget>, text: &str) {
@@ -1022,6 +1047,13 @@ fn native_visual_layout_evidence() {
     sidebar.emit_clicked();
     wait_shell(&shell, "show actual library pane", |shell| {
         shell.browser.sidebar_list.is_mapped()
+            && shell.browser.split_view.sidebar().is_some_and(|sidebar| {
+                shell
+                    .browser
+                    .list_page
+                    .compute_bounds(&shell.window)
+                    .is_some_and(|bounds| (bounds.x() - sidebar.width() as f32).abs() <= 1.0)
+            })
     });
     screenshot(&shell, "02-library-light.png");
     assert_toolbar_fits(&shell);
@@ -1029,6 +1061,11 @@ fn native_visual_layout_evidence() {
     sidebar.emit_clicked();
     wait_shell(&shell, "return to two-pane writing", |shell| {
         !shell.browser.sidebar_list.is_mapped()
+            && shell
+                .browser
+                .list_page
+                .compute_bounds(&shell.window)
+                .is_some_and(|bounds| bounds.x().abs() <= 1.0)
     });
 
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
