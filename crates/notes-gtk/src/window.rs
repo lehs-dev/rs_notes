@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Minimal Foundation shell. GTK owns presentation; all file operations
-//! are submitted to the worker. Rich editor and native E2 belong to CORE-012.
+//! Native note workspace. GTK owns presentation; all library operations
+//! are submitted to the worker and use version-checked core commands.
+
+mod dialogs;
+mod management;
+
+use crate::state::collections::{Collection, ViewTicket};
+use management::{Browser, FolderMutation, NoteRow, Page, PlanAction};
 
 use crate::{
     bridge::{Bridge, Notice},
@@ -23,7 +29,17 @@ use std::{
 
 enum Action {
     Open(PathBuf, OpenMode),
-    Note(NoteId),
+    DefaultLibrary(OpenMode),
+    Note(NoteId, NoteLocationKind),
+    Collection(Collection),
+    Pin(NoteId, bool),
+    MoveNote(NoteId, FolderId),
+    Folder(FolderMutation),
+    Plan(PlanAction),
+    Execute(ConfirmationToken),
+    Restore(NoteId, NoteVersion),
+    Import(Vec<PathBuf>, FolderId),
+    Rebuild,
     Create(String),
     Recover(Box<RecoveryDraft>),
     Quit,
@@ -33,9 +49,20 @@ enum Pending {
     Capabilities,
     Settings,
     Open,
-    Note(NoteId),
+    OpenDefault(OpenMode),
+    Note(NoteId, NoteLocationKind),
     Create,
-    List,
+    List(ViewTicket),
+    Catalog,
+    NoteMutation(NoteId),
+    RefreshCurrent(NoteId),
+    Folder,
+    Plan,
+    Operation,
+    Restore,
+    Import,
+    Index,
+    Preferences,
     RecoveryList(bool),
     RecoveryRead(Box<RecoverySummary>),
     RecoverNote(Box<RecoveryDraft>),
@@ -71,7 +98,10 @@ struct Shell {
     bridge: Bridge,
     capabilities: CapabilitySet,
     library: Option<LibraryInfo>,
-    rows: Vec<NoteSummary>,
+    rows: Vec<NoteRow>,
+    browser: Browser,
+    settings: AppSettings,
+    backpressure: bool,
     draft: Option<Draft>,
     pending: HashMap<RequestId, (RequestScope, Pending)>,
     transition: Option<Action>,
@@ -137,6 +167,7 @@ impl Shell {
                 Some(id)
             }
             Err(SubmitError::QueueFull) => {
+                self.backpressure = true;
                 self.tell(&tr("Core busy; retry the action."));
                 None
             }
@@ -148,6 +179,9 @@ impl Shell {
     }
 
     fn request_quit(&mut self) {
+        if self.browser.dialog_pending {
+            return;
+        }
         if self.rejected_input.is_some()
             || self.render_pending
             || self.native_action != 0
@@ -221,8 +255,7 @@ impl Shell {
                         shell.tell(&tr("Draft changed; confirm again."));
                         return;
                     }
-                    shell.draft = None;
-                    shell.render();
+                    shell.clear_note();
                     if quit {
                         if shell.failed {
                             shell.exit_without_core = true;
@@ -236,11 +269,20 @@ impl Shell {
     }
 
     fn queue(&mut self, action: Action) {
-        if self.rejected_input.is_some() || self.render_pending || self.native_action != 0 {
+        if self.rejected_input.is_some()
+            || self.render_pending
+            || self.native_action != 0
+            || self.paste_pending
+            || self.link_pending
+        {
             self.tell(&tr("Resolve pending editor input before leaving."));
             return;
         }
-        if self.transition.is_some() || self.transition_id.is_some() || self.closing {
+        if self.transition.is_some()
+            || self.transition_id.is_some()
+            || self.closing
+            || self.browser.dialog_pending
+        {
             return;
         }
         if self.preedit.get() {
@@ -284,7 +326,20 @@ impl Shell {
             return;
         };
         self.force_save = false;
+        if let Action::Collection(collection) = action {
+            self.select_collection(collection);
+            return;
+        }
+        self.backpressure = false;
         let id = match &action {
+            Action::DefaultLibrary(mode) if self.can(Capability::OpenLibrary) => self.submit(
+                RequestScope::App,
+                Command::OpenLibrary {
+                    path: gtk::glib::user_data_dir().join("rs-notes").join("library"),
+                    mode: *mode,
+                },
+                Pending::OpenDefault(*mode),
+            ),
             Action::Open(path, mode) if self.can(Capability::OpenLibrary) => self.submit(
                 RequestScope::App,
                 Command::OpenLibrary {
@@ -293,8 +348,11 @@ impl Shell {
                 },
                 Pending::Open,
             ),
-            Action::Note(id) if self.can(Capability::GetNote) => {
-                if self.draft.as_ref().is_some_and(|draft| draft.note() == *id) {
+            Action::Note(id, location) if self.can(Capability::GetNote) => {
+                if self.selected_note_id() == Some(*id) {
+                    self.browser.page = Page::Editor;
+                    self.apply_layout();
+                    self.text.grab_focus();
                     return;
                 }
                 self.scope().and_then(|scope| {
@@ -302,17 +360,14 @@ impl Shell {
                         scope,
                         Command::GetNote {
                             id: *id,
-                            location: NoteLocationKind::Active,
+                            location: *location,
                         },
-                        Pending::Note(*id),
+                        Pending::Note(*id, *location),
                     )
                 })
             }
             Action::Create(body) if self.can(Capability::CreateNote) && self.writable() => {
-                let folder = self
-                    .library
-                    .as_ref()
-                    .map(|library| library.default_folder_id);
+                let folder = self.new_note_folder();
                 self.scope().zip(folder).and_then(|(scope, folder)| {
                     self.submit(
                         scope,
@@ -339,18 +394,15 @@ impl Shell {
             Action::Quit if self.can(Capability::Shutdown) => {
                 self.submit(RequestScope::App, Command::Shutdown, Pending::Shutdown)
             }
-            _ => {
-                self.tell(&tr("Action unavailable."));
-                return;
-            }
+            _ => self.management_action(&action),
         };
         if let Some(id) = id {
             self.transition_id = Some(id);
             if matches!(action, Action::Quit) {
                 self.closing = true;
             }
-        } else {
-            // Retain the transition on backpressure; no dirty input lost.
+        } else if self.backpressure {
+            // Only retry a command that was never admitted.
             self.transition = Some(action);
         }
     }
@@ -359,10 +411,16 @@ impl Shell {
         let Some(library) = &self.library else {
             return;
         };
-        match Draft::open(library.id, library.epoch, note) {
+        let observed = note.clone();
+        match Draft::open_with_mode(library.id, library.epoch, note, self.settings.editor_mode) {
             Ok(draft) => {
+                self.browser.note = Some(observed);
+                self.browser.trash = None;
                 self.draft = Some(draft);
+                self.browser.page = Page::Editor;
                 self.render();
+                self.apply_layout();
+                self.text.grab_focus();
             }
             Err(_) => self.tell(&tr("Cannot open this note safely.")),
         }
@@ -373,6 +431,11 @@ impl Shell {
         self.native_intent = Default::default();
         self.native_refused = false;
         self.rendering.set(true);
+        self.text.set_monospace(
+            self.draft
+                .as_ref()
+                .is_none_or(|draft| draft.mode() == EditorMode::Source),
+        );
         let buffer = self.text.buffer();
         let focus = self.anchors.clear(&buffer);
         self.input_blocked = if let Some(draft) = &self.draft {
@@ -391,13 +454,26 @@ impl Shell {
                         }
                     })
         } else {
-            buffer.set_text("");
+            buffer.set_text(
+                self.browser
+                    .trash
+                    .as_ref()
+                    .map_or("", |note| note.note.body.as_str()),
+            );
             false
         };
         self.rendering.set(false);
         self.paint_find(None);
         if self.input_blocked {
             self.tell(&tr("Source projection mismatch; canonical draft retained."));
+        } else if self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.editor_snapshot().source_only_reason.is_some())
+        {
+            self.tell(&tr(
+                "This note is available in Source mode to preserve its Markdown.",
+            ));
         } else if self.draft.as_ref().is_some_and(|draft| {
             draft.mode() == EditorMode::Rich && self.anchors.missing_tasks(&draft.editor_snapshot())
         }) {
@@ -885,45 +961,6 @@ impl Shell {
         self.schedule_render();
     }
 
-    fn refresh(&mut self) {
-        if !self.refresh_list || self.latest_list.is_some() || !self.can(Capability::ListNotes) {
-            return;
-        }
-        let Some(scope) = self.scope() else {
-            return;
-        };
-        let id = self.submit(
-            scope,
-            Command::ListNotes {
-                scope: ListScope::AllActive,
-                sort: SortSpec {
-                    field: SortField::UpdatedAt,
-                    direction: SortDirection::Desc,
-                },
-            },
-            Pending::List,
-        );
-        if id.is_some() {
-            self.latest_list = id;
-            self.refresh_list = false;
-        }
-    }
-
-    fn show_rows(&mut self, rows: Vec<NoteSummary>) {
-        self.list.remove_all();
-        for row in &rows {
-            let label = gtk::Label::new(Some(row.title.as_deref().unwrap_or(&tr("Untitled"))));
-            label.set_xalign(0.0);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_margin_top(8);
-            label.set_margin_bottom(8);
-            label.set_margin_start(8);
-            label.set_margin_end(8);
-            self.list.append(&label);
-        }
-        self.rows = rows;
-    }
-
     fn request_recovery_list(&mut self, present: bool) {
         if self.can(Capability::ListRecoveryDrafts) {
             self.submit(
@@ -1134,6 +1171,9 @@ impl Shell {
         if self.latest_list == Some(completion.id) {
             self.latest_list = None;
         }
+        if self.browser.catalog_pending == Some(completion.id) {
+            self.browser.catalog_pending = None;
+        }
         if self.transition_id == Some(completion.id) {
             self.transition_id = None;
         }
@@ -1147,17 +1187,54 @@ impl Shell {
         {
             return;
         }
+        if let Pending::List(ticket) = &kind
+            && !self.browser.state.accepts(ticket)
+        {
+            return;
+        }
         let reply = match completion.outcome {
             Ok(reply) => reply,
             Err(error) => {
+                if matches!(kind, Pending::OpenDefault(OpenMode::Existing))
+                    && error.code == ErrorCode::NotFound
+                    && error.effect == Effect::NoChange
+                {
+                    self.queue(Action::DefaultLibrary(OpenMode::CreateEmpty));
+                    return;
+                }
                 if matches!(kind, Pending::Shutdown) {
                     self.closing = false;
                     self.failed = true;
                 }
                 let message = format!("{}: {:?}", tr("Core operation failed"), error.code);
                 self.tell(&message);
+                if matches!(kind, Pending::List(_)) {
+                    self.browser.empty.set_visible(true);
+                    self.browser
+                        .empty
+                        .set_text(&if error.code == ErrorCode::IndexUnavailable {
+                            tr("Search is unavailable. Rebuild the search index from the app menu.")
+                                .to_string()
+                        } else {
+                            message.clone()
+                        });
+                }
+                if matches!(scope, RequestScope::Library(_))
+                    && (error.effect != Effect::NoChange
+                        || error.code == ErrorCode::RecoveryRequired)
+                {
+                    if let Some(library) = &mut self.library {
+                        library.access = LibraryAccess::RecoveryRequired;
+                    }
+                    self.browser.refresh_catalog = true;
+                    self.refresh_list = true;
+                }
                 if self.recovery_view.window.is_visible() {
                     self.recovery_view.tell(&message);
+                }
+                if matches!(kind, Pending::RefreshCurrent(_)) {
+                    self.fail();
+                    self.tell(&tr("The folder changed. Your draft is retained; reopen the library before editing."));
                 }
                 return;
             }
@@ -1173,6 +1250,8 @@ impl Shell {
                 }
             }
             (Pending::Settings, Reply::Settings(settings)) => {
+                crate::i18n::set_locale(settings.locale);
+                self.settings = settings.clone();
                 adw::StyleManager::default().set_color_scheme(match settings.theme {
                     Theme::System => adw::ColorScheme::Default,
                     Theme::Light => adw::ColorScheme::ForceLight,
@@ -1180,11 +1259,19 @@ impl Shell {
                 });
                 if let Some(path) = settings.active_library_path {
                     self.queue(Action::Open(path, OpenMode::Existing));
+                } else {
+                    self.queue(Action::DefaultLibrary(OpenMode::Existing));
                 }
             }
-            (Pending::Open, Reply::LibraryOpened(info, _)) => {
+            (Pending::Open | Pending::OpenDefault(_), Reply::LibraryOpened(info, catalog)) => {
                 self.library = Some(info);
                 self.draft = None;
+                self.browser.note = None;
+                self.browser.trash = None;
+                self.browser.catalog_pending = None;
+                let _ = self.browser.state.select(Collection::All);
+                self.browser.search.set_text("");
+                self.accept_catalog(catalog);
                 self.latest_list = None;
                 self.show_rows(Vec::new());
                 self.render();
@@ -1192,12 +1279,173 @@ impl Shell {
                 self.tell(&tr("Library opened."));
                 self.request_recovery_list(false);
             }
-            (Pending::Note(id), Reply::Note(note)) if note.note.id == id => self.install(note),
+            (Pending::Note(id, location), Reply::Note(note)) if note.note.id == id => {
+                if location == NoteLocationKind::Trash && note.note.location == NoteLocation::Trash
+                {
+                    self.draft = None;
+                    self.browser.note = None;
+                    self.browser.trash = Some(note);
+                    self.browser.page = Page::Editor;
+                    self.render();
+                    self.tell(&tr(
+                        "Recently Deleted is read-only. Restore the note to edit it.",
+                    ));
+                } else if location == NoteLocationKind::Active {
+                    self.install(note);
+                }
+            }
             (Pending::Create, Reply::NoteChanged(receipt)) => {
+                if let Some(folder) = receipt.value.note.folder_id
+                    && (self.browser.state.collection == Collection::Trash
+                        || matches!(self.browser.state.collection, Collection::Folder(current) if current != folder))
+                {
+                    self.select_collection(Collection::Folder(folder));
+                }
                 self.install(receipt.value);
                 self.refresh_list = true;
             }
-            (Pending::List, Reply::Notes(notes)) => self.show_rows(notes.rows),
+            (Pending::List(ticket), Reply::Notes(notes)) => {
+                if self.listing_current(&ticket, notes.generation) {
+                    let created_sort = self.browser.state.sort.field == SortField::CreatedAt;
+                    let rows = notes
+                        .rows
+                        .into_iter()
+                        .map(|note| {
+                            let created_at = note.created_at;
+                            let mut row = NoteRow::from(note);
+                            if created_sort {
+                                row.use_created_date(created_at);
+                            }
+                            row
+                        })
+                        .collect();
+                    self.show_rows(rows);
+                }
+            }
+            (
+                Pending::List(ticket),
+                Reply::Trash {
+                    generation,
+                    entries,
+                },
+            ) => {
+                if self.listing_current(&ticket, generation) {
+                    self.show_rows(entries.into_iter().map(NoteRow::from).collect());
+                    // Trash summary issues are discovered during this read.
+                    self.browser.refresh_catalog = true;
+                }
+            }
+            (Pending::List(ticket), Reply::SearchResults(results)) => {
+                if self
+                    .browser
+                    .state
+                    .accepts_search(&ticket, results.generation)
+                    && self.listing_current(&ticket, results.catalog_generation)
+                {
+                    self.show_rows(results.hits.into_iter().map(NoteRow::from).collect());
+                    if !results.issues.is_empty() {
+                        self.show_search_warning();
+                    }
+                }
+            }
+            (Pending::Catalog, Reply::Catalog(catalog)) => self.accept_catalog(catalog),
+            (Pending::NoteMutation(id), Reply::NoteChanged(receipt))
+                if receipt.value.note.id == id =>
+            {
+                let warned = !receipt.warnings.is_empty();
+                self.apply_note_mutation(receipt.value);
+                if warned {
+                    self.tell(&tr("Note saved. Some derived data needs attention."));
+                }
+            }
+            (Pending::RefreshCurrent(id), Reply::Note(note)) if note.note.id == id => {
+                self.apply_note_mutation(note)
+            }
+            (Pending::Folder, Reply::FolderChanged(receipt)) => {
+                self.browser.refresh_catalog = true;
+                self.refresh_list = true;
+                self.tell(&tr("Folder updated."));
+                if !receipt.warnings.is_empty() {
+                    self.tell(&tr("Folder saved. Some derived data needs attention."));
+                }
+                if let Some(id) = self.draft.as_ref().map(Draft::note)
+                    && let Some(scope) = self.scope()
+                {
+                    self.transition_id = self.submit(
+                        scope,
+                        Command::GetNote {
+                            id,
+                            location: NoteLocationKind::Active,
+                        },
+                        Pending::RefreshCurrent(id),
+                    );
+                    if self.transition_id.is_none() {
+                        self.fail();
+                        self.tell(&tr("The folder changed. Your draft is retained; reopen the library before editing."));
+                    }
+                }
+            }
+            (Pending::Plan, Reply::DestructivePlan(plan)) => self.confirm_plan(plan),
+            (Pending::Operation, Reply::Operation(receipt)) => self.operation_completed(receipt),
+            (Pending::Restore, Reply::Restored(receipt)) => {
+                let fallback = receipt.value.used_fallback;
+                self.select_collection(Collection::Folder(receipt.value.actual_folder));
+                self.install(receipt.value.note);
+                self.browser.refresh_catalog = true;
+                self.refresh_list = true;
+                self.tell(&tr(if fallback {
+                    "Note restored to Notes because the original folder is unavailable."
+                } else {
+                    "Note restored."
+                }));
+            }
+            (Pending::Import, Reply::Imported(receipt)) => {
+                let imported = receipt
+                    .value
+                    .items
+                    .iter()
+                    .filter(|item| item.outcome.is_ok())
+                    .count();
+                let failed = receipt.value.items.len() - imported;
+                self.browser.refresh_catalog = true;
+                self.refresh_list = true;
+                if receipt.value.state == OperationState::RecoveryRequired
+                    && let Some(library) = &mut self.library
+                {
+                    library.access = LibraryAccess::RecoveryRequired;
+                }
+                self.tell(&format!(
+                    "{}: {imported}. {}: {failed}.",
+                    tr("Imported notes"),
+                    tr("Files requiring attention")
+                ));
+                if !receipt.warnings.is_empty() {
+                    self.show_search_warning();
+                }
+            }
+            (Pending::Index, Reply::IndexRebuilt { status, issues, .. }) => {
+                if let Some(library) = &mut self.library {
+                    library.index_status = status;
+                }
+                self.refresh_list = true;
+                self.browser.refresh_catalog = true;
+                self.tell(&tr(if issues.is_empty() {
+                    "Search index rebuilt."
+                } else {
+                    "Search index rebuilt with warnings. Some notes need attention."
+                }));
+            }
+            (Pending::Preferences, Reply::Settings(settings)) => {
+                self.settings = settings;
+                adw::StyleManager::default().set_color_scheme(match self.settings.theme {
+                    Theme::System => adw::ColorScheme::Default,
+                    Theme::Light => adw::ColorScheme::ForceLight,
+                    Theme::Dark => adw::ColorScheme::ForceDark,
+                });
+                self.tell(&tr(
+                    "Preferences saved. Language changes take effect after restarting the app.",
+                ));
+            }
             (Pending::RecoveryList(present), Reply::RecoverySummaries { entries, issues }) => {
                 self.latest_recovery_read = None;
                 self.selected_recovery = None;
@@ -1220,12 +1468,13 @@ impl Shell {
                 let Some(library) = &self.library else {
                     return;
                 };
+                let observed = note.clone();
                 let result = Draft::open(library.id, library.epoch, note).and_then(|mut draft| {
                     draft.recover(&recovered, Instant::now())?;
                     Ok(draft)
                 });
                 match result {
-                    Ok(draft) => { self.draft = Some(draft); self.render(); self.tell(&tr("Recovered draft opened. Save explicitly to update the note; original snapshot retained.")); }
+                    Ok(draft) => { self.browser.note = Some(observed); self.browser.trash = None; self.browser.page = Page::Editor; self.draft = Some(draft); self.render(); self.tell(&tr("Recovered draft opened. Save explicitly to update the note; original snapshot retained.")); }
                     Err(_) => self.tell(&tr("Authoritative note changed or origin is unresolved. Copy, export or save as new instead.")),
                 }
             }
@@ -1274,8 +1523,12 @@ impl Shell {
                         && event.epoch == self.library.as_ref().map(|library| library.epoch)
                     {
                         match event.kind {
-                            notes_core::api::EventKind::CatalogChanged { .. } => {
-                                self.refresh_list = true
+                            notes_core::api::EventKind::CatalogChanged { generation, .. } => {
+                                if let Some(library) = &mut self.library {
+                                    library.catalog_generation = generation;
+                                }
+                                self.refresh_list = true;
+                                self.browser.refresh_catalog = true;
                             }
                             notes_core::api::EventKind::IndexChanged(status) => {
                                 if let Some(library) = &mut self.library {
@@ -1326,13 +1579,18 @@ impl Shell {
             && self.rejected_input.is_none()
             && self.transition.is_none()
             && self.transition_id.is_none()
+            && !self.browser.dialog_pending
             && self.writable()
             && self.can(Capability::SaveBody)
             && self.draft.is_some()
     }
 
     fn update_controls(&self) {
-        let idle = self.transition.is_none() && self.transition_id.is_none();
+        let idle = self.transition.is_none()
+            && self.transition_id.is_none()
+            && !self.browser.dialog_pending
+            && !self.paste_pending
+            && !self.link_pending;
         let editable = self.can_edit();
         // Do not change editability during active IME preedit.
         if !self.preedit.get() && self.text.is_editable() != editable {
@@ -1363,6 +1621,7 @@ impl Shell {
                 && self.can(Capability::InspectExportDestination),
         );
         self.update_recovery_controls();
+        self.update_management_controls();
         let rich = self
             .draft
             .as_ref()
@@ -1376,6 +1635,7 @@ impl Shell {
         self.format_actions
             .set_sensitive(editable && rich && !self.preedit.get());
         let save = match self.draft.as_ref().map(Draft::save_status) {
+            None if self.browser.trash.is_some() => tr("Recently Deleted — read-only"),
             None => tr("No note selected"),
             Some(SaveStatus::Clean) => tr("Saved"),
             Some(SaveStatus::Dirty) => tr("Unsaved"),
@@ -1441,9 +1701,10 @@ impl Shell {
             {
                 self.force_save = false;
             }
-            self.refresh();
+            self.refresh_collections();
         }
         self.update_controls();
+        self.apply_layout();
         true
     }
 }
@@ -1603,11 +1864,19 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
         .connect_preedit_changed(move |_, value| preedit.set(!value.is_empty()));
 }
 
-pub(crate) fn present(app: &adw::Application) {
+pub(crate) fn present(app: &adw::Application, bridge: Bridge, settings: AppSettings) {
+    present_shell(app, bridge, settings);
+}
+
+fn present_shell(
+    app: &adw::Application,
+    bridge: Bridge,
+    settings: AppSettings,
+) -> Rc<RefCell<Shell>> {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("RS Notes")
-        .default_width(980)
+        .default_width(1180)
         .default_height(660)
         .build();
     let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -1615,30 +1884,70 @@ pub(crate) fn present(app: &adw::Application) {
     root.set_margin_bottom(8);
     root.set_margin_start(8);
     root.set_margin_end(8);
-    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let open = button("Open library");
     let create_library = button("Create library");
     let new_note = button("New note");
+    new_note.add_css_class("suggested-action");
     let save_now = button("Save / retry");
     let recover = button("Recovery");
     let copy = button("Copy draft");
     let export = button("Export draft…");
-    let discard_ram = button("Discard RAM draft…");
+    let discard_ram = button("Discard unsaved changes…");
     let quit = button("Quit");
+    let editor_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    let browser = Browser::new(&list, &editor_page);
+    let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(&gtk::Label::new(Some("RS Notes"))));
+    header.pack_start(&browser.back);
+    header.pack_start(&browser.sidebar_toggle);
+    header.pack_start(&new_note);
+    let menu = gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .tooltip_text(tr("Main menu"))
+        .build();
+    let popover = gtk::Popover::new();
+    let menu_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
     for item in [
         &open,
         &create_library,
-        &new_note,
+        &browser.import,
         &save_now,
         &recover,
         &copy,
         &export,
+        &browser.save_copy,
         &discard_ram,
+        &browser.rebuild,
+        &browser.preferences,
         &quit,
     ] {
-        toolbar.append(item);
+        menu_content.append(item);
+        let popover = popover.clone();
+        item.connect_clicked(move |_| popover.popdown());
     }
-    root.append(&toolbar);
+    popover.set_child(Some(&menu_content));
+    menu.set_popover(Some(&popover));
+    header.pack_end(&menu);
+    root.append(&header);
+    let note_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    for item in [
+        &browser.pin,
+        &browser.move_note,
+        &browser.delete_note,
+        &browser.restore,
+        &browser.purge,
+        &browser.focus,
+    ] {
+        note_actions.append(item);
+    }
+    let note_actions_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .child(&note_actions)
+        .build();
+    editor_page.append(&note_actions_scroll);
     let editor_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let mode_button = button("Rich mode");
     editor_actions.append(&mode_button);
@@ -1718,59 +2027,50 @@ pub(crate) fn present(app: &adw::Application) {
         .vscrollbar_policy(gtk::PolicyType::Never)
         .child(&format_actions)
         .build();
-    root.append(&editor_scroll);
-    root.append(&format_scroll);
+    editor_page.append(&editor_scroll);
+    editor_page.append(&format_scroll);
     let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let find_entry = gtk::SearchEntry::new();
     find_entry.set_placeholder_text(Some(&tr("Find in note")));
     find_entry.set_hexpand(true);
     let find_count = gtk::Label::new(None);
-    let find_next = button("Next match");
-    let find_prev = button("Previous match");
+    let find_next = gtk::Button::from_icon_name("go-down-symbolic");
+    find_next.set_tooltip_text(Some(&tr("Next match")));
+    let find_prev = gtk::Button::from_icon_name("go-up-symbolic");
+    find_prev.set_tooltip_text(Some(&tr("Previous match")));
     find_row.append(&find_entry);
     find_row.append(&find_count);
     find_row.append(&find_prev);
     find_row.append(&find_next);
-    root.append(&find_row);
-    let copy_rejected = button("Copy and clear rejected input");
-    root.append(&copy_rejected);
+    editor_page.append(&find_row);
+    let copy_rejected = browser.copy_rejected.clone();
+    editor_page.append(&copy_rejected);
     let message = gtk::Label::new(Some(&tr("Starting core…")));
     message.set_xalign(0.0);
     message.set_wrap(true);
     root.append(&message);
-    let pane = gtk::Paned::new(gtk::Orientation::Horizontal);
-    pane.set_wide_handle(true);
-    pane.set_vexpand(true);
-    let list = gtk::ListBox::new();
-    list.set_selection_mode(gtk::SelectionMode::Single);
-    let list_scroll = gtk::ScrolledWindow::builder()
-        .min_content_width(230)
-        .child(&list)
-        .build();
-    pane.set_start_child(Some(&list_scroll));
     let text = gtk::TextView::new();
     text.set_monospace(true);
+    text.set_left_margin(22);
+    text.set_right_margin(22);
+    text.set_top_margin(18);
+    text.set_bottom_margin(24);
     text.set_wrap_mode(gtk::WrapMode::WordChar);
     text.set_editable(false);
     text.buffer().set_enable_undo(false);
-    let editor_scroll = gtk::ScrolledWindow::builder().child(&text).build();
-    pane.set_end_child(Some(&editor_scroll));
-    root.append(&pane);
+    let editor_scroll = gtk::ScrolledWindow::builder()
+        .vexpand(true)
+        .child(&text)
+        .build();
+    editor_page.append(&editor_scroll);
+    browser.append_to(&root);
     let status = gtk::Label::new(Some(&tr("No note selected")));
     status.set_xalign(0.0);
     let recovery_status = gtk::Label::new(None);
     recovery_status.set_xalign(0.0);
-    root.append(&status);
-    root.append(&recovery_status);
+    editor_page.append(&status);
+    editor_page.append(&recovery_status);
     window.set_content(Some(&root));
-    let bridge = match Bridge::start() {
-        Ok(bridge) => bridge,
-        Err(_) => {
-            message.set_text(&tr("Could not start the core bridge."));
-            window.present();
-            return;
-        }
-    };
     let recovery_view = RecoveryView::new(&window);
     let shell = Rc::new_cyclic(|weak| {
         RefCell::new(Shell {
@@ -1797,6 +2097,9 @@ pub(crate) fn present(app: &adw::Application) {
             capabilities: CapabilitySet::default(),
             library: None,
             rows: Vec::new(),
+            browser,
+            settings,
+            backpressure: false,
             draft: None,
             pending: HashMap::new(),
             transition: None,
@@ -1978,9 +2281,9 @@ pub(crate) fn present(app: &adw::Application) {
             let id = usize::try_from(row.index())
                 .ok()
                 .and_then(|index| shell.rows.get(index))
-                .map(|row| row.id);
-            if let Some(id) = id {
-                shell.queue(Action::Note(id));
+                .map(|row| (row.id, row.location));
+            if let Some((id, location)) = id {
+                shell.queue(Action::Note(id, location));
             }
         }
     });
@@ -2140,9 +2443,10 @@ pub(crate) fn present(app: &adw::Application) {
                 Key::y | Key::Y => shell.history(true),
                 Key::b | Key::B => shell.mark(Mark::Bold),
                 Key::i | Key::I => shell.mark(Mark::Italic),
-                Key::f | Key::F => {
+                Key::f | Key::F if !shift => {
                     shell.find_entry.grab_focus();
                 }
+                Key::g | Key::G => shell.paint_find(Some(!shift)),
                 _ => return gtk::glib::Propagation::Proceed,
             }
             return gtk::glib::Propagation::Stop;
@@ -2175,10 +2479,11 @@ pub(crate) fn present(app: &adw::Application) {
     text.connect_copy_clipboard(move |view| {
         if let Some(shell) = weak.upgrade()
             && let Ok(shell) = shell.try_borrow()
+            && shell.draft.is_some()
         {
             shell.copy_selection(false);
+            view.stop_signal_emission_by_name("copy-clipboard");
         }
-        view.stop_signal_emission_by_name("copy-clipboard");
     });
     let weak = Rc::downgrade(&shell);
     text.connect_paste_clipboard(move |view| {
@@ -2217,8 +2522,10 @@ pub(crate) fn present(app: &adw::Application) {
     });
     let weak = Rc::downgrade(&shell);
     find_entry.connect_search_changed(move |_| {
-        if let Some(shell) = weak.upgrade() {
-            shell.borrow().paint_find(None);
+        if let Some(shell) = weak.upgrade()
+            && let Ok(shell) = shell.try_borrow()
+        {
+            shell.paint_find(None);
         }
     });
     for (button, forward) in [(find_next, true), (find_prev, false)] {
@@ -2230,7 +2537,14 @@ pub(crate) fn present(app: &adw::Application) {
         });
     }
     wire_input(&shell);
+    dialogs::wire_management(&shell);
+    shell.borrow_mut().submit(
+        RequestScope::App,
+        Command::GetCapabilities,
+        Pending::Capabilities,
+    );
     shell.borrow().update_controls();
+    let handle = Rc::clone(&shell);
     gtk::glib::timeout_add_local(Duration::from_millis(25), move || {
         let running = shell.borrow_mut().tick();
         if running {
@@ -2246,4 +2560,5 @@ pub(crate) fn present(app: &adw::Application) {
         }
     });
     window.present();
+    handle
 }

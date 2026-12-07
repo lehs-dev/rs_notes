@@ -40,7 +40,7 @@ pub(crate) enum SourceOnlyReason {
     SharedReference,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DerivedText {
     pub title: Option<String>,
     pub preview: String,
@@ -88,6 +88,19 @@ pub(crate) fn parse(
         MAX_DEPTH,
         MAX_CANCEL_CHECKS,
     )
+}
+
+/// Derive catalog/search text without making Rich projection limits a
+/// storage or navigation limit. `None` explicitly means no safe summary
+/// was available; callers must report the affected note and must not
+/// substitute raw Markdown for rendered text (HTML and link destinations
+/// would otherwise become searchable). Invalid source remains an error.
+pub(crate) fn derive_text(source: &str) -> Result<Option<DerivedText>, MarkdownError> {
+    match parse(source, ProjectionGeneration::default()) {
+        Ok(parsed) => Ok(Some(parsed.derived)),
+        Err(MarkdownError::ResourceLimit) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn parse_with_limits(

@@ -1,0 +1,133 @@
+# Implementation and verification status
+
+This document records source-level capability and review status. It does not
+change the approved product, API, storage or editor contracts, and does not
+close the task gates in [TASKS](TASKS.md).
+
+## Development baseline and authority
+
+The December 8, 2026 implementation task explicitly requested coordinated
+sub-agent work to finish the application within its existing specification.
+Work starts from the existing Foundation candidate and uses separate branches;
+the upstream development branch and `main` are not overwritten.
+
+| Reference | Verified upstream state at intake |
+| --- | --- |
+| Repository | [lehs-dev/rs_notes](https://github.com/lehs-dev/rs_notes) |
+| `main` | `2e59989d23eed0aaf9ff91c41d6bb406e3d12ffe` |
+| Foundation PR | [#11](https://github.com/lehs-dev/rs_notes/pull/11), open and draft |
+| Implementation base | `7247263e26fc3f84d4778465121ed12c37fcee37` |
+| Source branch | `core/core-008-009-recovery-runtime` |
+
+PR #11's body and several bootstrap documents predate its latest source.
+The current task ledger is historical planning evidence, not a complete
+description of the executable. Read source and exact-commit check results
+alongside the ledger. No source, test or documentation change in this task
+constitutes human approval to merge or release.
+
+## Foundation already present at the implementation base
+
+The headless core implements domain and API types, Markdown derivation,
+the pure editing engine, filesystem storage and recovery journals, search,
+library/note/folder lifecycle operations, recovery drafts, guarded export,
+and the serialized worker protocol. The runtime dispatches the declared
+MVP commands; toolkit code does not write the library or SQLite directly.
+
+The GTK candidate includes the worker bridge, an autosave/recovery coordinator,
+an initial note list, the native Rich/Source adapter, formatting, checkboxes,
+Find in Note, clipboard providers, recovery-center actions and draft export.
+Flatpak manifests, metadata, a build script and a packaging workflow are present.
+The initial shell did not yet expose all the already-implemented note-management
+commands. Application completion work addresses that gap without replacing the
+public API or persistence format.
+
+Source references: [core runtime](../crates/notes-core/src/runtime/dispatch.rs),
+[GTK shell](../crates/notes-gtk/src/window.rs),
+[draft coordinator](../crates/notes-gtk/src/state/draft.rs),
+[native editor](../crates/notes-gtk/src/editor/mod.rs),
+[recovery center](../crates/notes-gtk/src/recovery_view.rs),
+and [Flatpak package](../packaging/flatpak/README.md).
+
+## Application completion in this candidate
+
+The application shell now exposes the existing core commands through a
+folder/sidebar browser, global search, pin/move actions, trash/restore/purge,
+Markdown import, sort/date grouping and adaptive navigation. Destructive
+actions request a versioned plan, show its counts and consequences, then
+execute only the confirmed token. Note/library transitions use the draft
+flush gate. Search results carry query/view identity so an older reply cannot
+select a newer view. Catalog and search issues show that previews or results
+may be incomplete instead of hiding the affected notes.
+
+Appearance, initial editor mode and interface language are persisted through
+core settings. The startup bridge loads settings before translated widgets
+are constructed. The Vietnamese catalog is bundled for Cargo builds and also
+compiled into the Flatpak package; unsupported labels fall back to English.
+Language changes require restart for static labels. Note metadata changes
+adopt a checked version without reopening the editor, preserving its session,
+body and undo history.
+
+The core also separates Markdown projection limits from stored-note access:
+large or deeply nested Source notes remain listable, exportable, trashable
+and restorable, with explicit summary/search issues. Unsupported rendered
+text is not replaced by raw HTML or link destinations in the index. The
+missing default XDG library can be initialized through the guarded core path;
+arbitrary missing chooser paths and occupied or aliased directories are not
+silently adopted.
+
+## Requirement mapping
+
+“Implemented” here means a source path exists. It is not a claim that the
+corresponding acceptance scenario has passed on the release environment.
+
+| Requirements | Current source capability | Remaining verification or limitation |
+| --- | --- | --- |
+| FR-001–003: create, edit, autosave | Native note flow, one in-flight save, recovery scheduling and retained drafts | Verify complete GUI flow and native input timing; distinguish save durability from recovery coverage |
+| FR-004,015,016: trash and restore | Soft delete, read-only trash preview, restore, permanent delete and empty-trash confirmation | Run GUI/disk/restart checks; 30-day expiry relies on the documented conservative clock policy |
+| FR-005–007: list, title, preview | Title/preview/date rows, stable-ID selection, loading/empty/error and partial-summary notices | Verify display after reorder, failure and large/deep Source notes |
+| FR-008,026: search | Global active-note search, debounced query identity, explicit degraded/partial results and rebuild action | Verify GUI freshness and performance; notes lacking a safe rendered summary are reported as omitted from search |
+| FR-009,025: layout and focus | Library/list/editor layout, compact back navigation, sidebar and focus controls | Exercise wide/medium/compact layout with dirty text, caret, selection, undo and scaled/translatable labels |
+| FR-010: appearance | System/Light/Dark settings through core persistence | Verify actual theme changes and readable controls on GNOME |
+| FR-011,012: folders and moves | Nested sidebar, create/rename/move/delete folder, note destination dialog and flush gates | Verify cycle/collision errors, partial folder deletion, moved-note history and fallback restore |
+| FR-013,014: pin and sort | Pin/unpin, deterministic sort choices, pinned/date groups | Verify local calendar groups, stable-ID selection and unchanged content-edit timestamps |
+| FR-017–022,041: Rich/Source and history | Native adapter, logical history, checked metadata-update adoption and safe Source fallback | Complete E2; unsupported/ambiguous constructs remain Source-only, including some checkbox anchor cases |
+| FR-023: clipboard | Plain/Markdown providers and generation-bound paste | Repeat native ownership and external GNOME interoperability checks |
+| FR-024: Find in Note | Grapheme-mapped literal find, next/previous keyboard navigation and highlighting | Verify both modes and body/history invariance |
+| FR-027: import/export | Markdown file chooser, per-file import report and guarded body/draft export | Verify cancellation, partial import and export collision/refusal; optional metadata export remains core-only |
+| FR-042: library selection | Default XDG bootstrap, chooser, guarded open/create and persisted location | Verify cancel, denied/revoked grant, restart and filesystem primitives in actual Flatpak |
+| FR-043: English/Vietnamese | Complete current-message Vietnamese catalog, explicit locale preference and early locale initialization | Verify actual localized UI, long labels, dates and restart behavior; translated-source coverage is not native UI acceptance |
+| FR-028–040 | Advanced milestone contracts, not complete product features | Remain outside this MVP completion task |
+
+## Verification still required
+
+The [Foundation review](https://github.com/lehs-dev/rs_notes/pull/11#issuecomment-7438960722)
+identified four remaining work areas. Later code changes must be evaluated
+against the finding they address; they do not retroactively turn the whole
+review into a pass.
+
+| Finding | Baseline disposition | Evidence needed for closure |
+| --- | --- | --- |
+| IR-F01: uncertain export aliases | Commit `5044be0` adds fail-closed document-portal/FUSE validation and regression coverage | Current-candidate test results plus actual supported portal alias behavior; protected bytes remain unchanged |
+| IR-F02: unexplained empty synthetic note | Original cause not established | Trace native edit intent, canonical generation, save/recovery receipts and disk bytes; separate intentional deletion, no-edit flows, rejected projection, selection replacement and IME |
+| IR-F03: native clipboard and E2 | Commit `7247263` isolates local-provider MIME assertions from compositor ownership | Keep real clipboard assertions; repeat external GNOME roundtrip, real Vietnamese preedit/cancel/commit, anchor/selection and screen-reader checks |
+| IR-F04: Flatpak G6C | SDK/package automation and prior headless installation evidence exist | Actual GUI chooser/create, persistent library after restart, cancellation versus revocation, retained drafts on denial, granted-path lock/no-replace/rename/file+directory sync/journal/trash/restore, locale UI |
+
+Automated core, workspace and packaging checks must refer to the candidate
+actually handed off. Earlier successful CI is useful inherited evidence for
+unchanged code, not a new test execution. Reference-host results must record
+the exact revision, environment, command or interaction, and observed outcome.
+Headless CI cannot close GNOME/Wayland input, accessibility or portal gates.
+
+E1 remains conditional until the approved integrated editor process completes.
+G6A, G6B/E2 and G6C require the missing native evidence. G7/CORE-014 and final
+Foundation approval remain dependent on those dispositions and the prescribed
+integration review. No benchmark targets or release readiness are asserted.
+
+## Reproducible checks
+
+Use the commands in [DEVELOPMENT](DEVELOPMENT.md#workspace-checks), the native
+fixture described there, and the actual sandbox matrix in the
+[Flatpak guide](../packaging/flatpak/README.md#reference-gnomewayland-verification-g6c).
+Record each as **Pass**, **Fail**, **Skipped** or **Not run**, with a reason for
+missing execution. Keep synthetic fixtures and sanitized evidence separate
+from personal note data.

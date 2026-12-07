@@ -14,11 +14,10 @@ use crate::{
         ErrorCode, ExportDraftSource, ExportReceipt, FolderId, FolderInfo, FolderName,
         FolderVersion, ImportItem, ImportReport, IndexStatus, LibraryIssue, ListScope,
         MutationReceipt, NoteId, NoteList, NoteLocation, NoteLocationKind, NoteSummary,
-        NoteVersion, OpenMode, OperationId, OperationReport, OperationState, ProjectionGeneration,
-        RecoveryDraft, RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion,
-        RestoreReceipt, SaveBodyReceipt, SaveBodyRequest, SearchQuery, SearchResults,
-        SettingsPatch, SortDirection, SortField, SortSpec, Timestamp, TrashInfo, VersionedNote,
-        WarningCode, validate_body,
+        NoteVersion, OpenMode, OperationId, OperationReport, OperationState, RecoveryDraft,
+        RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt,
+        SaveBodyReceipt, SaveBodyRequest, SearchQuery, SearchResults, SettingsPatch, SortDirection,
+        SortField, SortSpec, Timestamp, TrashInfo, VersionedNote, WarningCode, validate_body,
     },
     markdown::{self, DerivedText},
     ports::{
@@ -47,13 +46,27 @@ fn index_warning() -> CoreWarning {
     }
 }
 
-fn derived(body: &str) -> Result<DerivedText, CoreError> {
-    markdown::parse(body, ProjectionGeneration::default())
-        .map(|parsed| parsed.derived)
-        .map_err(|_| error(ErrorCode::InvalidInput))
+fn derived(body: &str) -> Result<Option<DerivedText>, CoreError> {
+    markdown::derive_text(body).map_err(|_| error(ErrorCode::InvalidInput))
 }
 
-fn summary(note: &VersionedNote, derived: DerivedText) -> Result<NoteSummary, CoreError> {
+fn summary_issue(id: NoteId) -> LibraryIssue {
+    LibraryIssue {
+        code: ErrorCode::UnsupportedEdit,
+        context: crate::api::ErrorContext {
+            affected: vec![AffectedIdentity::Note(id)],
+            ..Default::default()
+        },
+    }
+}
+
+#[derive(Clone)]
+struct DisplayText {
+    title: Option<String>,
+    preview: String,
+}
+
+fn summary(note: &VersionedNote, text: Option<&DisplayText>) -> Result<NoteSummary, CoreError> {
     let folder_id = note
         .note
         .location
@@ -62,8 +75,8 @@ fn summary(note: &VersionedNote, derived: DerivedText) -> Result<NoteSummary, Co
     Ok(NoteSummary {
         id: note.note.id,
         folder_id,
-        title: derived.title,
-        preview: derived.preview,
+        title: text.and_then(|text| text.title.clone()),
+        preview: text.map_or_else(String::new, |text| text.preview.clone()),
         created_at: note.note.created_at,
         updated_at: note.note.updated_at,
         pinned: note.note.pinned,
@@ -101,9 +114,10 @@ fn same_scan(left: &LibraryScan, right: &LibraryScan) -> bool {
 struct View {
     scan: LibraryScan,
     notes: BTreeMap<NoteId, VersionedNote>,
+    summaries: BTreeMap<NoteId, Option<DisplayText>>,
 }
 
-fn capture(storage: &mut dyn StoragePort) -> Result<View, CoreError> {
+fn capture(storage: &mut dyn StoragePort, previous: Option<&View>) -> Result<View, CoreError> {
     let before = storage.scan()?;
     let mut notes = BTreeMap::new();
     for note in storage.committed_notes()? {
@@ -130,7 +144,35 @@ fn capture(storage: &mut dyn StoragePort) -> Result<View, CoreError> {
     if count != notes.len() {
         return Err(error(ErrorCode::RevisionConflict));
     }
-    Ok(View { scan: after, notes })
+    let mut summaries = BTreeMap::new();
+    for (id, note) in &notes {
+        // Keep only display metadata, not another full visible-body copy.
+        // Revision-bound reuse avoids reparsing every unaffected document
+        // when one note is saved or the catalog is refreshed.
+        let text = if let Some(previous) = previous
+            && previous
+                .notes
+                .get(id)
+                .is_some_and(|old| old.version == note.version)
+        {
+            previous
+                .summaries
+                .get(id)
+                .ok_or_else(|| error(ErrorCode::InternalInvariant))?
+                .clone()
+        } else {
+            derived(&note.note.body)?.map(|text| DisplayText {
+                title: text.title,
+                preview: text.preview,
+            })
+        };
+        summaries.insert(*id, text);
+    }
+    Ok(View {
+        scan: after,
+        notes,
+        summaries,
+    })
 }
 
 pub(crate) struct Lifecycle {
@@ -140,6 +182,10 @@ pub(crate) struct Lifecycle {
     generation: CatalogGeneration,
     index_ok: bool,
     recovery_streams: RecoveryStreams,
+    // Trash bodies are loaded lazily by ListTrash. Retain only observed
+    // summary failures, bound to the exact version; they never affect
+    // storage access or authorize a destructive operation.
+    unavailable_trash_summaries: BTreeMap<NoteId, NoteVersion>,
 }
 
 impl Lifecycle {
@@ -151,6 +197,7 @@ impl Lifecycle {
             generation: CatalogGeneration::default(),
             index_ok: false,
             recovery_streams: RecoveryStreams::default(),
+            unavailable_trash_summaries: BTreeMap::new(),
         }
     }
 
@@ -179,7 +226,8 @@ impl Lifecycle {
         self.view = None;
         self.index_ok = false;
         self.generation = next;
-        if let Ok(view) = capture(self.storage.as_mut())
+        self.unavailable_trash_summaries.clear();
+        if let Ok(view) = capture(self.storage.as_mut(), None)
             && binding(&view.scan) == binding(&scan)
         {
             let snapshots = view.notes.values().cloned().collect::<Vec<_>>();
@@ -188,6 +236,7 @@ impl Lifecycle {
                 .activate(binding(&view.scan), next, &snapshots)
                 .is_ok();
             scan = view.scan.clone();
+            scan.issues = self.catalog_issues(&view);
             self.view = Some(view);
         }
         Ok(MutationReceipt {
@@ -204,7 +253,7 @@ impl Lifecycle {
     // Refresh from authority before any read/mutation. Do not assume an
     // old catalog or an index generation is proof of current file identity.
     fn refresh(&mut self) -> Result<(), CoreError> {
-        let next_view = match capture(self.storage.as_mut()) {
+        let next_view = match capture(self.storage.as_mut(), self.view.as_ref()) {
             Ok(view) => view,
             Err(failure) => {
                 self.view = None;
@@ -226,6 +275,11 @@ impl Lifecycle {
     }
 
     fn publish_view(&mut self, view: View, next: CatalogGeneration) {
+        self.unavailable_trash_summaries.retain(|id, version| {
+            view.scan.notes.iter().any(|note| {
+                note.id == *id && note.location == NoteLocation::Trash && note.version == *version
+            })
+        });
         let previous = self.generation;
         let root = binding(&view.scan);
         let result = match self.view.as_ref() {
@@ -286,7 +340,7 @@ impl Lifecycle {
     ) -> MutationReceipt<T> {
         // Storage has already acknowledged durability. Refresh errors
         // invalidate the view/index, but the durable receipt survives.
-        match capture(self.storage.as_mut()) {
+        match capture(self.storage.as_mut(), self.view.as_ref()) {
             Ok(view)
                 if changed
                     || self
@@ -318,6 +372,27 @@ impl Lifecycle {
         self.view.as_ref().ok_or_else(|| error(ErrorCode::NotFound))
     }
 
+    fn catalog_issues(&self, view: &View) -> Vec<LibraryIssue> {
+        let mut issues = view.scan.issues.clone();
+        issues.extend(
+            view.summaries
+                .iter()
+                .filter(|(_, text)| text.is_none())
+                .map(|(id, _)| summary_issue(*id)),
+        );
+        issues.extend(
+            view.scan
+                .notes
+                .iter()
+                .filter(|note| {
+                    note.location == NoteLocation::Trash
+                        && self.unavailable_trash_summaries.get(&note.id) == Some(&note.version)
+                })
+                .map(|note| summary_issue(note.id)),
+        );
+        issues
+    }
+
     pub(crate) fn catalog(&mut self) -> Result<CatalogSnapshot, CoreError> {
         self.refresh()?;
         let view = self.view()?;
@@ -336,7 +411,7 @@ impl Lifecycle {
             folders: view.scan.folders.clone(),
             active_total,
             trash_total,
-            issues: view.scan.issues.clone(),
+            issues: self.catalog_issues(view),
         })
     }
 
@@ -353,7 +428,14 @@ impl Lifecycle {
             if matches!(scope, ListScope::Folder(id) if note.note.folder_id != Some(id)) {
                 continue;
             }
-            rows.push(summary(note, derived(&note.note.body)?)?);
+            // Missing derived text is an explicit catalog issue, not an
+            // empty body or a reason to hide the note and its siblings.
+            let text = view
+                .summaries
+                .get(&note.note.id)
+                .ok_or_else(|| error(ErrorCode::InternalInvariant))?
+                .as_ref();
+            rows.push(summary(note, text)?);
         }
         rows.sort_by(|a, b| {
             let ordering = match sort.field {
@@ -420,8 +502,7 @@ impl Lifecycle {
         // Source storage is independent of rich-parser resource limits.
         // A missing derived summary is explicitly marked in the receipt.
         validate_body(&request.body)?;
-        let text = markdown::parse(&request.body, ProjectionGeneration::default())
-            .map(|parsed| parsed.derived);
+        let text = derived(&request.body)?;
         let folder_id = request
             .expected
             .location()
@@ -435,7 +516,7 @@ impl Lifecycle {
             .write_body(request.id, &request.expected, &request.body, now);
         let note = self.mutation_result(outcome)?;
         let changed = request.expected != note.version;
-        let summary_unavailable = text.is_err();
+        let summary_unavailable = text.is_none();
         // The approved receipt has a mandatory summary. On parser failure
         // its metadata/version are real, but title/preview are absent;
         // RecoverableIssue identifies the affected note. Never use this
@@ -809,9 +890,15 @@ impl Lifecycle {
                 .ok_or_else(|| error(ErrorCode::InternalInvariant))?;
             let note = self.storage.read_note(header.id, Some(&header.version))?;
             let text = derived(&note.note.body)?;
+            if text.is_none() {
+                self.unavailable_trash_summaries
+                    .insert(header.id, note.version.clone());
+            } else {
+                self.unavailable_trash_summaries.remove(&header.id);
+            }
             entries.push(TrashInfo {
                 note_id: header.id,
-                title: text.title,
+                title: text.and_then(|text| text.title),
                 deleted_at: metadata.deleted_at,
                 original_folder_id: metadata.original_folder_id,
                 expires_at: destructive::expires_at(metadata.deleted_at)?,

@@ -132,6 +132,30 @@ fn resource_limits_and_invalid_body_are_explicit() {
 }
 
 #[test]
+fn catalog_derivation_distinguishes_resource_limits_from_invalid_source() {
+    let source =
+        "# Tiếng Việt\n\n[Label](https://example.test/private)\n\n<script>hidden</script>\n";
+    let text = derive_text(source).unwrap().unwrap();
+    assert_eq!(text.title.as_deref(), Some("Tiếng Việt"));
+    assert!(text.visible_text.contains("Label"));
+    assert!(!text.visible_text.contains("private"));
+    assert!(!text.visible_text.contains("hidden"));
+
+    let large = "x".repeat(MAX_SOURCE_BYTES + 1);
+    assert!(matches!(
+        parse(&large, ProjectionGeneration::default()),
+        Err(MarkdownError::ResourceLimit)
+    ));
+    assert_eq!(derive_text(&large).unwrap(), None);
+    let deep = format!("{}kept exactly\r\n", "> ".repeat(MAX_DEPTH + 1));
+    assert_eq!(derive_text(&deep).unwrap(), None);
+    assert_eq!(
+        derive_text("invalid\0source"),
+        Err(MarkdownError::InvalidBody)
+    );
+}
+
+#[test]
 fn sourcepos_conversion_checks_crlf_cr_unicode_and_invalid_positions() {
     let source = "é\r\n😀\rz\n";
     let index = LineIndex::new(source);

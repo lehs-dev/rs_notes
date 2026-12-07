@@ -92,6 +92,205 @@ fn save(note: &VersionedNote, text: &str) -> SaveBodyRequest {
     }
 }
 
+fn summary_issue_for(issues: &[LibraryIssue], id: NoteId) -> bool {
+    issues.iter().any(|issue| {
+        issue.code == ErrorCode::UnsupportedEdit
+            && issue.context.affected == vec![AffectedIdentity::Note(id)]
+    })
+}
+
+fn all_notes(service: &mut Lifecycle) -> NoteList {
+    service
+        .list(
+            ListScope::AllActive,
+            SortSpec {
+                field: SortField::UpdatedAt,
+                direction: SortDirection::Desc,
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn source_only_save_keeps_lists_search_and_exact_durable_body_available() {
+    // FR-002/003/005/008, NFR-009/010: a projection limit is not a
+    // storage limit and must not hide the rest of the user's library.
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let library = fixture.0.join("library");
+    let opened = service
+        .open(&library, OpenMode::CreateEmpty, now())
+        .unwrap();
+    let folder = opened.value.default_folder_id;
+    let normal = service
+        .create_note(folder, "# Findable\n\nordinary body", now())
+        .unwrap()
+        .value;
+    let original = service
+        .create_note(folder, "old body", now())
+        .unwrap()
+        .value;
+    let body = format!(
+        "<script>hiddenneedle</script>\r\n{}",
+        "x".repeat(4 * 1024 * 1024)
+    );
+    let saved = service.save_body(save(&original, &body), now()).unwrap();
+    assert!(saved.value.changed);
+    assert!(saved.value.summary.title.is_none());
+    assert!(saved.value.summary.preview.is_empty());
+    assert!(saved.warnings.iter().any(|warning| {
+        warning.code == WarningCode::RecoverableIssue
+            && warning.context.affected == vec![AffectedIdentity::Note(original.note.id)]
+    }));
+    assert!(
+        !saved
+            .warnings
+            .iter()
+            .any(|warning| warning.code == WarningCode::IndexDegraded)
+    );
+    assert_eq!(all_notes(&mut service).rows.len(), 2);
+    let catalog = service.catalog().unwrap();
+    assert_eq!(catalog.active_total, 2);
+    assert!(summary_issue_for(&catalog.issues, original.note.id));
+    let hits = service.search(&query("findable")).unwrap();
+    assert_eq!(hits.hits.len(), 1);
+    assert_eq!(hits.hits[0].note_id, normal.note.id);
+    assert!(summary_issue_for(&hits.issues, original.note.id));
+    let hidden = service.search(&query("hiddenneedle")).unwrap();
+    assert!(hidden.hits.is_empty());
+    assert!(summary_issue_for(&hidden.issues, original.note.id));
+    let current = service
+        .read_note(original.note.id, NoteLocationKind::Active)
+        .unwrap();
+    assert_eq!(current.note.body, body);
+    assert_eq!(current.version, saved.value.version);
+    let no_op = service.save_body(save(&current, &body), now()).unwrap();
+    assert!(!no_op.value.changed);
+    assert_eq!(no_op.value.version, current.version);
+    assert_eq!(no_op.value.updated_at, current.note.updated_at);
+    let invalid = service
+        .save_body(save(&current, "bad\0body"), now())
+        .err()
+        .unwrap();
+    assert_eq!(invalid.effect, Effect::NoChange);
+    assert_eq!(
+        service
+            .read_note(original.note.id, NoteLocationKind::Active)
+            .unwrap()
+            .note
+            .body,
+        body
+    );
+    drop(service);
+
+    let mut service = fixture.indexed_service();
+    let reopened = service.open(&library, OpenMode::Existing, now()).unwrap();
+    assert!(summary_issue_for(&reopened.value.issues, original.note.id));
+    assert_eq!(all_notes(&mut service).rows.len(), 2);
+    assert_eq!(service.search(&query("findable")).unwrap().hits.len(), 1);
+    let current = service
+        .read_note(original.note.id, NoteLocationKind::Active)
+        .unwrap();
+    assert_eq!(current.note.body, body);
+    let fixed = service
+        .save_body(save(&current, "# Searchable again"), now())
+        .unwrap();
+    assert!(fixed.warnings.is_empty());
+    assert!(service.catalog().unwrap().issues.is_empty());
+    let hits = service.search(&query("searchable")).unwrap();
+    assert!(hits.issues.is_empty());
+    assert_eq!(hits.hits.len(), 1);
+    assert_eq!(hits.hits[0].note_id, original.note.id);
+}
+
+#[test]
+fn deep_source_note_remains_trashable_restorable_and_exportable() {
+    // FR-004/015/016/027: summary failure cannot strand a durable note
+    // outside normal recovery and export flows, or hide other trash rows.
+    let fixture = Fixture::new();
+    let mut service = fixture.indexed_service();
+    let library = fixture.0.join("library");
+    let folder = service
+        .open(&library, OpenMode::CreateEmpty, now())
+        .unwrap()
+        .value
+        .default_folder_id;
+    let body = format!("{}giữ nguyên 😀\r\n", "> ".repeat(130));
+    let deep = service.create_note(folder, &body, now()).unwrap().value;
+    let normal = service
+        .create_note(folder, "# Ordinary trash", now())
+        .unwrap()
+        .value;
+    for note in [&deep, &normal] {
+        let plan = service
+            .plan_destructive(DestructiveIntent::TrashNote {
+                id: note.note.id,
+                expected: note.version.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            service
+                .execute_destructive(&plan, now())
+                .unwrap()
+                .value
+                .state,
+            OperationState::Complete
+        );
+    }
+    assert!(all_notes(&mut service).rows.is_empty());
+    let trash = service.list_trash().unwrap().1;
+    assert_eq!(trash.len(), 2);
+    assert!(
+        trash
+            .iter()
+            .any(|row| row.note_id == deep.note.id && row.title.is_none())
+    );
+    assert!(
+        trash
+            .iter()
+            .any(|row| row.note_id == normal.note.id
+                && row.title.as_deref() == Some("Ordinary trash"))
+    );
+    assert!(summary_issue_for(
+        &service.catalog().unwrap().issues,
+        deep.note.id
+    ));
+    let trashed = service
+        .read_note(deep.note.id, NoteLocationKind::Trash)
+        .unwrap();
+    let destination = fixture.0.join("external/deep.md");
+    service
+        .export_note(
+            deep.note.id,
+            &trashed.version,
+            &destination,
+            false,
+            &ExportAuthorization::NoReplace,
+        )
+        .unwrap();
+    assert_eq!(fs::read(&destination).unwrap(), body.as_bytes());
+    let restored = service
+        .restore_note(deep.note.id, &trashed.version)
+        .unwrap()
+        .value;
+    assert_eq!(restored.note.note.body, body);
+    assert_eq!(restored.note.note.id, deep.note.id);
+    assert_eq!(service.list_trash().unwrap().1.len(), 1);
+    assert_eq!(all_notes(&mut service).rows.len(), 1);
+    drop(service);
+    let mut service = fixture.indexed_service();
+    service.open(&library, OpenMode::Existing, now()).unwrap();
+    assert_eq!(
+        service
+            .read_note(deep.note.id, NoteLocationKind::Active)
+            .unwrap()
+            .note
+            .body,
+        body
+    );
+    assert_eq!(service.list_trash().unwrap().1[0].note_id, normal.note.id);
+}
+
 #[derive(Default)]
 struct FailingIndex {
     active: bool,
@@ -375,7 +574,7 @@ fn parser_limit_does_not_prevent_source_save_or_create() {
             .any(|warning| warning.code == WarningCode::RecoverableIssue)
     );
     assert!(
-        saved
+        !saved
             .warnings
             .iter()
             .any(|warning| warning.code == WarningCode::IndexDegraded)
@@ -385,9 +584,9 @@ fn parser_limit_does_not_prevent_source_save_or_create() {
         .unwrap();
     assert_eq!(current.note.body, body);
     assert_eq!(current.version, saved.value.version);
-    assert!(
-        matches!(service.search(&query("x")), Err(error) if error.code == ErrorCode::IndexUnavailable)
-    );
+    let search = service.search(&query("x")).unwrap();
+    assert!(search.hits.is_empty());
+    assert!(summary_issue_for(&search.issues, original.note.id));
     let created = service.create_note(folder, &body, now()).unwrap();
     assert_eq!(created.value.note.body, body);
     assert_eq!(

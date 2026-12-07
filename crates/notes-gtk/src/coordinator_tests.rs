@@ -169,6 +169,122 @@ fn get_note(driver: &mut Driver, scope: RequestScope, id: NoteId) -> VersionedNo
     }
 }
 
+/// Pin and move change the optimistic token, not the editor transaction
+/// history. Exercise the real worker receipts instead of forged versions.
+fn metadata_changes_preserve_editor(driver: &mut Driver, info: &LibraryInfo) {
+    let scope = RequestScope::Library(info.epoch);
+    let original = "# Tiếng Việt\r\n\r\n😀 unchanged source\r\n";
+    let note = match driver.request(
+        scope,
+        Command::CreateNote {
+            folder: info.default_folder_id,
+            initial_body: original.into(),
+        },
+    ) {
+        Reply::NoteChanged(receipt) => receipt.value,
+        _ => panic!("expected created note"),
+    };
+    let id = note.note.id;
+    let revision = note.version.revision();
+    let mut draft = Draft::open_with_mode(info.id, info.epoch, note, EditorMode::Rich).unwrap();
+    assert_eq!(draft.mode(), EditorMode::Rich);
+    draft.set_mode(EditorMode::Source, 0, 0).unwrap();
+    draft.set_mode(EditorMode::Rich, 0, 0).unwrap();
+    assert!(!draft.dirty());
+    assert!(driver.tick(&mut draft, Instant::now(), true).is_empty());
+    assert_eq!(draft.body(), original);
+    assert_eq!(get_note(driver, scope, id).version.revision(), revision);
+
+    draft.set_mode(EditorMode::Source, 0, 0).unwrap();
+    let edited = "# Tiếng Việt\r\n\r\n😀 edited safely\r\n";
+    edit(&mut draft, edited, Instant::now());
+    let before_save = get_note(driver, scope, id);
+    assert_eq!(
+        draft.adopt_note_update(&before_save),
+        Err(ErrorCode::RevisionConflict)
+    );
+    let commands = driver.tick(&mut draft, Instant::now(), true);
+    driver.apply(&mut draft, &commands);
+    assert!(draft.ready_to_leave());
+    let session = draft.session();
+    let generation = draft.editor_snapshot().generation;
+
+    let pinned = match driver.request(
+        scope,
+        Command::SetPinned {
+            id,
+            expected: draft.live_snapshot().expected,
+            pinned: true,
+        },
+    ) {
+        Reply::NoteChanged(receipt) => receipt.value,
+        _ => panic!("expected pinned note"),
+    };
+    draft.adopt_note_update(&pinned).unwrap();
+    let destination = match driver.request(
+        scope,
+        Command::CreateFolder {
+            parent: None,
+            name: "Metadata history fixture".into(),
+        },
+    ) {
+        Reply::FolderChanged(receipt) => receipt.value.id,
+        _ => panic!("expected destination folder"),
+    };
+    let moved = match driver.request(
+        scope,
+        Command::MoveNote {
+            id,
+            expected: draft.live_snapshot().expected,
+            destination,
+        },
+    ) {
+        Reply::NoteChanged(receipt) => receipt.value,
+        _ => panic!("expected moved note"),
+    };
+    draft.adopt_note_update(&moved).unwrap();
+    assert_eq!(draft.session(), session);
+    assert_eq!(draft.editor_snapshot().generation, generation);
+    assert_eq!(draft.live_snapshot().expected, moved.version);
+    assert_eq!(draft.body(), edited);
+    assert!(draft.editor_snapshot().can_undo);
+    let mut incorrect = moved.clone();
+    incorrect.note.body.clear();
+    assert_eq!(
+        draft.adopt_note_update(&incorrect),
+        Err(ErrorCode::RevisionConflict)
+    );
+    assert_eq!(draft.body(), edited);
+    draft.history(false, Instant::now()).unwrap();
+    assert_eq!(draft.body(), original);
+    assert!(draft.dirty());
+    draft.history(true, Instant::now()).unwrap();
+    assert_eq!(draft.body(), edited);
+    let commands = driver.tick(&mut draft, Instant::now(), true);
+    driver.apply(&mut draft, &commands);
+    assert!(draft.ready_to_leave());
+    let persisted = get_note(driver, scope, id);
+    assert_eq!(persisted.note.body, edited);
+    assert!(persisted.note.pinned);
+    assert_eq!(persisted.note.folder_id, Some(destination));
+
+    let source_only = "[label][ref]\n\n[ref]: https://example.test\n";
+    let note = match driver.request(
+        scope,
+        Command::CreateNote {
+            folder: info.default_folder_id,
+            initial_body: source_only.into(),
+        },
+    ) {
+        Reply::NoteChanged(receipt) => receipt.value,
+        _ => panic!("expected source note"),
+    };
+    let draft = Draft::open_with_mode(info.id, info.epoch, note, EditorMode::Rich).unwrap();
+    assert_eq!(draft.mode(), EditorMode::Source);
+    assert_eq!(draft.body(), source_only);
+    assert!(!draft.dirty());
+}
+
 #[test]
 #[ignore = "child-only real core bridge fixture; parent provides private XDG roots"]
 fn probe() {
@@ -354,6 +470,7 @@ fn probe() {
     resumed.tick(t + Duration::from_secs(10), true, |_, _| {
         panic!("dead worker must not submit")
     });
+    metadata_changes_preserve_editor(&mut driver, &info);
     assert!(matches!(
         driver.request(RequestScope::App, Command::Shutdown),
         Reply::Stopped

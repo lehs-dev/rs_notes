@@ -155,6 +155,47 @@ impl Draft {
         RequestScope::Library(self.epoch)
     }
 
+    /// The preferred mode never prevents a valid Source document opening.
+    /// The pure editor reports unsupported Rich projections in its snapshot.
+    pub(crate) fn open_with_mode(
+        library: LibraryId,
+        epoch: LibraryEpoch,
+        note: VersionedNote,
+        mode: EditorMode,
+    ) -> Result<Self, ErrorCode> {
+        let mut draft = Self::open(library, epoch, note)?;
+        if mode == EditorMode::Rich {
+            draft.set_mode(mode, 0, 0)?;
+        }
+        Ok(draft)
+    }
+
+    /// Adopt a successful metadata/location mutation without reopening the
+    /// editor. This preserves its caret, mode, undo history and session ID.
+    /// A newer dirty body or an unrelated receipt must never be overwritten.
+    pub(crate) fn adopt_note_update(&mut self, note: &VersionedNote) -> Result<(), ErrorCode> {
+        if self.worker_failed {
+            return Err(ErrorCode::WorkerUnavailable);
+        }
+        if !self.ready_to_leave() || self.save_error.is_some() {
+            return Err(ErrorCode::RevisionConflict);
+        }
+        if note.note.id != self.note
+            || note.note.body != self.body()
+            || note.note.revision != note.version.revision()
+        {
+            return Err(ErrorCode::RevisionConflict);
+        }
+        if !matches!(note.note.location, NoteLocation::Active(_))
+            || note.note.location != note.version.location()
+            || note.note.folder_id != note.note.location.folder_id()
+        {
+            return Err(ErrorCode::WrongLocation);
+        }
+        self.base = note.version.clone();
+        Ok(())
+    }
+
     pub(crate) fn body(&self) -> String {
         self.editor.snapshot().body
     }
