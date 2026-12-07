@@ -2,6 +2,7 @@
 //! Native note workspace. GTK owns presentation; all library operations
 //! are submitted to the worker and use version-checked core commands.
 
+mod chrome;
 mod dialogs;
 mod management;
 
@@ -86,6 +87,9 @@ struct Shell {
     status: gtk::Label,
     recovery_status: gtk::Label,
     message: gtk::Label,
+    notice_button: gtk::MenuButton,
+    toast_overlay: adw::ToastOverlay,
+    notice: RefCell<Option<adw::Toast>>,
     new_note: gtk::Button,
     save_now: gtk::Button,
     open: gtk::Button,
@@ -117,6 +121,7 @@ struct Shell {
     exit_without_core: bool,
     input_blocked: bool,
     native_action: usize,
+    native_pending: bool,
     native_refused: bool,
     paste_pending: bool,
     link_pending: bool,
@@ -125,8 +130,15 @@ struct Shell {
     render_pending: bool,
     rejected_input: Option<String>,
     mode_button: gtk::Button,
+    mode_status: gtk::Label,
+    editor_toolbar: gtk::Box,
+    editor_stack: gtk::Stack,
+    empty_new: gtk::Button,
     editor_actions: gtk::Box,
     format_actions: gtk::Box,
+    clipboard_actions: gtk::Box,
+    input_banner: gtk::Box,
+    find_bar: gtk::Revealer,
     find_entry: gtk::SearchEntry,
     find_count: gtk::Label,
     rendering: Rc<Cell<bool>>,
@@ -155,7 +167,99 @@ impl Shell {
     }
 
     fn tell(&self, text: &str) {
+        if self.message.text() == text {
+            return;
+        }
         self.message.set_text(text);
+        self.notice_button.set_visible(!text.is_empty());
+        if let Some(toast) = self.notice.borrow_mut().take() {
+            toast.dismiss();
+        }
+        if !text.is_empty() {
+            let toast = adw::Toast::new(text);
+            toast.set_use_markup(false);
+            toast.set_timeout(6);
+            self.toast_overlay.add_toast(toast.clone());
+            *self.notice.borrow_mut() = Some(toast);
+        }
+    }
+
+    fn open_find(&self) {
+        if self.preedit.get() || self.draft.is_none() {
+            return;
+        }
+        self.find_bar.set_reveal_child(true);
+        self.find_entry.grab_focus();
+    }
+
+    fn close_find(&self) {
+        if self.preedit.get() {
+            return;
+        }
+        self.find_bar.set_reveal_child(false);
+        self.find_entry.set_text("");
+        self.paint_find(None);
+        self.text.grab_focus();
+    }
+
+    fn review_retained_input(&mut self) {
+        if self.browser.dialog_pending || self.preedit.get() {
+            return;
+        }
+        let Some(retained) = self.rejected_input.clone() else {
+            return;
+        };
+        self.browser.dialog_pending = true;
+        let preview = gtk::TextView::builder()
+            .editable(false)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .left_margin(12)
+            .right_margin(12)
+            .top_margin(12)
+            .bottom_margin(12)
+            .build();
+        preview.buffer().set_text(&retained);
+        let scroll = gtk::ScrolledWindow::builder()
+            .min_content_height(160)
+            .max_content_height(280)
+            .propagate_natural_height(true)
+            .child(&preview)
+            .build();
+        scroll.add_css_class("frame");
+        let dialog = adw::AlertDialog::builder()
+            .heading(tr("Review your text"))
+            .body(tr("This text could not be added to the note. It is kept here until you copy it and choose to continue."))
+            .extra_child(&scroll)
+            .build();
+        dialog.add_response("keep", &tr("Keep text"));
+        dialog.add_response("copy", &tr("Copy and continue"));
+        dialog.set_default_response(Some("keep"));
+        dialog.set_close_response("keep");
+        let weak = self.weak.clone();
+        dialog.connect_response(None, move |_, response| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            let mut shell = shell.borrow_mut();
+            shell.browser.dialog_pending = false;
+            if response != "copy" {
+                return;
+            }
+            if shell.rejected_input.as_ref() != Some(&retained) {
+                shell.tell(&tr(
+                    "The retained text changed. Review it again before continuing.",
+                ));
+                return;
+            }
+            let provider = gtk::gdk::ContentProvider::for_value(&retained.to_value());
+            if shell.text.clipboard().set_content(Some(&provider)).is_ok() {
+                shell.rejected_input = None;
+                shell.tell(&tr("Text copied. You can continue editing."));
+            } else {
+                shell.tell(&tr("Clipboard unavailable; draft retained."));
+            }
+        });
+        dialog.present(Some(&self.window));
     }
 
     fn submit(
@@ -191,7 +295,7 @@ impl Shell {
             || self.paste_pending
             || self.link_pending
         {
-            self.tell(&tr("Resolve pending editor input before leaving."));
+            self.tell(&tr("Finish or review the current edit before continuing."));
             return;
         }
         if self.preedit.get() {
@@ -278,7 +382,7 @@ impl Shell {
             || self.paste_pending
             || self.link_pending
         {
-            self.tell(&tr("Resolve pending editor input before leaving."));
+            self.tell(&tr("Finish or review the current edit before continuing."));
             return;
         }
         if self.transition.is_some()
@@ -431,6 +535,7 @@ impl Shell {
 
     fn render(&mut self) {
         self.render_pending = false;
+        self.native_pending = false;
         self.native_intent = Default::default();
         self.native_refused = false;
         self.rendering.set(true);
@@ -439,6 +544,11 @@ impl Shell {
                 .as_ref()
                 .is_none_or(|draft| draft.mode() == EditorMode::Source),
         );
+        if self.text.is_monospace() {
+            self.text.add_css_class("source-view");
+        } else {
+            self.text.remove_css_class("source-view");
+        }
         let buffer = self.text.buffer();
         let focus = self.anchors.clear(&buffer);
         self.input_blocked = if let Some(draft) = &self.draft {
@@ -547,9 +657,25 @@ impl Shell {
                 && !shell.preedit.get()
                 && shell.native_action == 0
             {
-                shell.render();
+                shell.flush_native_input();
             }
         });
+    }
+
+    /// Run only outside a native buffer mutation. GTK may create iterators
+    /// before emitting begin-user-action, so that signal is not a safe place
+    /// to replace its buffer. Action/key/pointer preflight and the idle queue
+    /// reach this method before GTK constructs its next set of iterators.
+    fn flush_native_input(&mut self) {
+        if self.rendering.get() || self.preedit.get() || self.native_action != 0 {
+            return;
+        }
+        if self.native_pending {
+            self.reconcile_native();
+        }
+        if self.render_pending {
+            self.render();
+        }
     }
 
     fn mode(&mut self) {
@@ -679,9 +805,7 @@ impl Shell {
                     // Preserve user-entered fields for explicit copy if the
                     // target changed or the core rejected this semantic edit.
                     shell.rejected_input = Some(format!("{label}\n{target}"));
-                    shell.tell(&tr(
-                        "Link edit rejected; copy held input before continuing.",
-                    ));
+                    shell.tell(&tr("The link could not be added. Review the text we kept."));
                 }
             },
         );
@@ -887,13 +1011,13 @@ impl Shell {
                             shell.render();
                         } else {
                             shell.rejected_input = Some(text);
-                            shell.tell(&tr("Paste rejected; copy held input or use Source mode."));
+                            shell.tell(&tr("This paste could not be applied. Review the text we kept."));
                         }
                     }
                     Ok((text, _)) => {
                         shell.rejected_input = Some(text);
                         shell.tell(&tr(
-                            "Paste target changed; input retained for explicit copy.",
+                            "The note changed before the paste finished. Your pasted text is kept for review.",
                         ));
                     }
                     Err(_) => shell.tell(&tr(
@@ -907,7 +1031,17 @@ impl Shell {
     /// GTK user actions are grouped into one candidate edit (including
     /// selection replacement). Only the pure editor can commit it.
     fn reconcile_native(&mut self) {
-        if self.rendering.get() || self.native_action != 0 {
+        if self.rendering.get() || self.native_action != 0 || !self.native_pending {
+            return;
+        }
+        self.native_pending = false;
+        self.render_pending = false;
+        // Never replace separately retained input with a partial native
+        // buffer. Its whole refused candidate is already available for review.
+        if self.rejected_input.is_some() {
+            self.native_intent = Default::default();
+            self.native_refused = false;
+            self.render_pending = true;
             return;
         }
         let intent = std::mem::take(&mut self.native_intent);
@@ -948,7 +1082,7 @@ impl Shell {
         if !accepted {
             self.rejected_input = Some(candidate.to_string());
             self.tell(&tr(
-                "Edit rejected; canonical draft retained. Copy rejected input before continuing.",
+                "This edit could not be applied. Review the text we kept.",
             ));
         } else if snapshot.mode == EditorMode::Source && draft.body() == candidate.as_str() {
             // The native Source buffer already reflects the accepted exact
@@ -959,9 +1093,6 @@ impl Shell {
             return;
         }
         self.render_pending = true;
-        // Schedule outside the GTK signal stack; do not wait for the
-        // bridge's 25 ms polling interval after each accepted commit.
-        self.schedule_render();
     }
 
     fn request_recovery_list(&mut self, present: bool) {
@@ -1279,7 +1410,7 @@ impl Shell {
                 self.show_rows(Vec::new());
                 self.render();
                 self.refresh_list = true;
-                self.tell(&tr("Library opened."));
+                self.tell("");
                 self.request_recovery_list(false);
             }
             (Pending::Note(id, location), Reply::Note(note)) if note.note.id == id => {
@@ -1577,8 +1708,19 @@ impl Shell {
     }
 
     fn can_edit(&self) -> bool {
+        !self.render_pending && self.editable_state()
+    }
+
+    fn can_accept_native_input(&self) -> bool {
+        // GTK splits replacing a multi-character selection into deletion and
+        // insertion user-action groups. Until the event returns, accumulate
+        // both in one coordinate-verified intent instead of rendering between
+        // them or comparing the intermediate buffer to a newer projection.
+        (!self.render_pending || self.native_pending) && self.editable_state()
+    }
+
+    fn editable_state(&self) -> bool {
         !self.input_blocked
-            && !self.render_pending
             && self.rejected_input.is_none()
             && self.transition.is_none()
             && self.transition_id.is_none()
@@ -1605,6 +1747,7 @@ impl Shell {
             .set_sensitive(idle && self.can(Capability::OpenLibrary));
         self.new_note
             .set_sensitive(idle && self.writable() && self.can(Capability::CreateNote));
+        self.empty_new.set_sensitive(self.new_note.is_sensitive());
         self.save_now
             .set_sensitive(self.draft.is_some() && self.can(Capability::SaveBody));
         self.recover.set_sensitive(
@@ -1629,6 +1772,11 @@ impl Shell {
             .draft
             .as_ref()
             .is_some_and(|draft| draft.mode() == EditorMode::Rich);
+        let has_note = self.draft.is_some() || self.browser.trash.is_some();
+        self.editor_toolbar.set_visible(has_note);
+        self.editor_stack
+            .set_visible_child_name(if has_note { "document" } else { "empty" });
+        self.input_banner.set_visible(self.rejected_input.is_some());
         self.mode_button
             .set_label(&tr(if rich { "Source mode" } else { "Rich mode" }));
         self.mode_button
@@ -1637,19 +1785,48 @@ impl Shell {
             .set_sensitive(editable && !self.preedit.get());
         self.format_actions
             .set_sensitive(editable && rich && !self.preedit.get());
-        let save = match self.draft.as_ref().map(Draft::save_status) {
-            None if self.browser.trash.is_some() => tr("Recently Deleted — read-only"),
-            None => tr("No note selected"),
-            Some(SaveStatus::Clean) => tr("Saved"),
-            Some(SaveStatus::Dirty) => tr("Unsaved"),
-            Some(SaveStatus::Recovered) => tr("Recovered draft — explicit Save required"),
-            Some(SaveStatus::Saving) => tr("Saving…"),
-            Some(SaveStatus::Error(_)) => tr("Save error — retry or copy draft"),
-            Some(SaveStatus::Conflict) => tr("Conflict — draft retained"),
-            Some(SaveStatus::Uncertain) => tr("Outcome uncertain — reconcile before retry"),
-            Some(SaveStatus::WorkerFailed) => tr("Worker failed — copy draft"),
+        self.format_actions.set_visible(rich);
+        self.clipboard_actions
+            .set_sensitive(editable && !self.preedit.get());
+        self.mode_status
+            .set_text(&tr(if rich { "Rich text" } else { "Markdown" }));
+        let save = if self.rejected_input.is_some() {
+            tr("Text waiting for review")
+        } else if self.input_blocked {
+            tr("Editor unavailable — note retained")
+        } else {
+            match self.draft.as_ref().map(Draft::save_status) {
+                None if self.browser.trash.is_some() => tr("Recently Deleted — read-only"),
+                None => tr("No note selected"),
+                Some(SaveStatus::Clean) => tr("Saved"),
+                Some(SaveStatus::Dirty) => tr("Unsaved"),
+                Some(SaveStatus::Recovered) => tr("Recovered draft — explicit Save required"),
+                Some(SaveStatus::Saving) => tr("Saving…"),
+                Some(SaveStatus::Error(_)) => tr("Save error — retry or copy draft"),
+                Some(SaveStatus::Conflict) => tr("Conflict — draft retained"),
+                Some(SaveStatus::Uncertain) => tr("Outcome uncertain — reconcile before retry"),
+                Some(SaveStatus::WorkerFailed) => tr("Worker failed — copy draft"),
+            }
         };
         self.status.set_text(&save);
+        if self.rejected_input.is_some() || self.input_blocked {
+            self.status.add_css_class("warning");
+        } else {
+            self.status.remove_css_class("warning");
+        }
+        if self.draft.as_ref().is_some_and(|draft| {
+            matches!(
+                draft.save_status(),
+                SaveStatus::Error(_)
+                    | SaveStatus::Conflict
+                    | SaveStatus::Uncertain
+                    | SaveStatus::WorkerFailed
+            )
+        }) {
+            self.status.add_css_class("error");
+        } else {
+            self.status.remove_css_class("error");
+        }
         let recovery = match self.draft.as_ref().map(Draft::recovery_status) {
             None | Some(RecoveryStatus::NotNeeded) => tr(""),
             Some(RecoveryStatus::Pending) => tr("Recovery pending"),
@@ -1667,6 +1844,8 @@ impl Shell {
         } else {
             recovery.to_string()
         });
+        self.recovery_status
+            .set_visible(!self.recovery_status.text().is_empty());
     }
 
     fn tick(&mut self) -> bool {
@@ -1674,7 +1853,7 @@ impl Shell {
             return false;
         }
         if self.render_pending && !self.preedit.get() && self.native_action == 0 {
-            self.render();
+            self.flush_native_input();
         }
         for notice in self.bridge.poll() {
             if !self.on_notice(notice) {
@@ -1762,7 +1941,44 @@ fn choose(shell: &Rc<RefCell<Shell>>, mode: OpenMode) {
 }
 
 fn wire_input(shell: &Rc<RefCell<Shell>>) {
-    let buffer = shell.borrow().text.buffer();
+    let text = shell.borrow().text.clone();
+    // These RUN_LAST TextView action handlers execute before GTK creates
+    // mutation/selection iterators. Generic TextBuffer begin/end handlers do
+    // not provide that guarantee and must never rebuild the buffer.
+    for signal in [
+        "insert-at-cursor",
+        "backspace",
+        "delete-from-cursor",
+        "cut-clipboard",
+        "move-cursor",
+        "select-all",
+    ] {
+        let weak = Rc::downgrade(shell);
+        text.connect_local(signal, false, move |_| {
+            if let Some(shell) = weak.upgrade()
+                && let Ok(mut shell) = shell.try_borrow_mut()
+            {
+                shell.flush_native_input();
+            }
+            None
+        });
+    }
+    let pointer = gtk::EventControllerLegacy::new();
+    pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(shell);
+    pointer.connect_event(move |_, event| {
+        if matches!(
+            event.event_type(),
+            gtk::gdk::EventType::ButtonPress | gtk::gdk::EventType::TouchBegin
+        ) && let Some(shell) = weak.upgrade()
+            && let Ok(mut shell) = shell.try_borrow_mut()
+        {
+            shell.flush_native_input();
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    text.add_controller(pointer);
+    let buffer = text.buffer();
     let weak = Rc::downgrade(shell);
     let rendering = shell.borrow().rendering.clone();
     buffer.connect_begin_user_action(move |_| {
@@ -1770,7 +1986,7 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             && let Some(shell) = weak.upgrade()
             && let Ok(mut shell) = shell.try_borrow_mut()
         {
-            if shell.native_action == 0 {
+            if shell.native_action == 0 && !shell.native_pending {
                 shell.native_refused = false;
                 shell.native_intent = Default::default();
             }
@@ -1785,7 +2001,9 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             && let Ok(mut shell) = shell.try_borrow_mut()
         {
             shell.native_action = shell.native_action.saturating_sub(1);
-            shell.reconcile_native();
+            if shell.native_action == 0 && shell.render_pending {
+                shell.schedule_render();
+            }
         }
     });
     let weak = Rc::downgrade(shell);
@@ -1795,7 +2013,11 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             && let Some(shell) = weak.upgrade()
             && let Ok(mut shell) = shell.try_borrow_mut()
         {
-            shell.reconcile_native();
+            shell.native_pending = true;
+            shell.render_pending = true;
+            if shell.native_action == 0 {
+                shell.schedule_render();
+            }
         }
     });
     let weak = Rc::downgrade(shell);
@@ -1808,23 +2030,37 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             let Ok(mut shell) = shell.try_borrow_mut() else {
                 return false;
             };
-            if shell.can_edit() && !shell.native_refused {
-                if let Some(offset) = shell.anchors.logical(buffer, iter.offset()) {
-                    shell.native_intent.insert(offset, text);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                if shell.render_pending || shell.rejected_input.is_some() || shell.native_refused {
-                    shell
-                        .rejected_input
-                        .get_or_insert_with(String::new)
-                        .push_str(text);
-                    shell.tell(&tr("Input held; copy rejected input before continuing."));
-                }
-                false
+            if shell.can_accept_native_input()
+                && !shell.native_refused
+                && let Some(offset) = shell.anchors.logical(buffer, iter.offset())
+            {
+                shell.native_intent.insert(offset, text);
+                return true;
             }
+            if shell.draft.is_some() {
+                if let Some(held) = &mut shell.rejected_input {
+                    held.push_str(text);
+                } else {
+                    // Include earlier inserts/deletes in this native action,
+                    // not just the final refused fragment, before restoring
+                    // the authoritative projection outside the signal stack.
+                    let mut candidate = buffer
+                        .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                        .to_string();
+                    if let Some(at) = crate::editor::char_byte(&candidate, iter.offset()) {
+                        candidate.insert_str(at, text);
+                    } else {
+                        candidate.push_str(text);
+                    }
+                    shell.rejected_input = Some(candidate);
+                }
+                shell.native_intent.reject();
+                shell.native_refused = true;
+                shell.render_pending = true;
+                shell.schedule_render();
+                shell.tell(&tr("Some text is waiting for review."));
+            }
+            false
         });
         if !accepted {
             buffer.stop_signal_emission_by_name("insert-text");
@@ -1840,7 +2076,7 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             let Ok(mut shell) = shell.try_borrow_mut() else {
                 return false;
             };
-            if !shell.can_edit() || shell.native_refused {
+            if !shell.can_accept_native_input() || shell.native_refused {
                 return false;
             }
             if let Some((start, end)) = shell.anchors.deletion(buffer, start.offset(), end.offset())
@@ -1850,6 +2086,12 @@ fn wire_input(shell: &Rc<RefCell<Shell>>) {
             } else {
                 shell.native_refused = true;
                 shell.native_intent.reject();
+                // A following insertion may be GTK's second group of the
+                // same selection replacement. Keep this refusal until the
+                // safe event boundary, even if no buffer change was emitted.
+                shell.native_pending = true;
+                shell.render_pending = true;
+                shell.schedule_render();
                 shell.tell(&tr(
                     "Select task text without its checkbox, or edit in Source mode.",
                 ));
@@ -1880,93 +2122,116 @@ fn present_shell(
         .application(app)
         .title("RS Notes")
         .default_width(1180)
-        .default_height(660)
+        .default_height(760)
         .build();
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    root.set_margin_top(8);
-    root.set_margin_bottom(8);
-    root.set_margin_start(8);
-    root.set_margin_end(8);
+    window.add_css_class("rs-window");
+    chrome::install_style(&window);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&root));
+    let toolbar_view = adw::ToolbarView::new();
+    toolbar_view.set_content(Some(&toast_overlay));
     let open = button("Open library");
     let create_library = button("Create library");
-    let new_note = button("New note");
-    new_note.add_css_class("suggested-action");
+    let new_note = chrome::icon_button("document-edit-symbolic", "New note");
+    new_note.set_widget_name("new-note");
+    let new_note_menu = button("New note");
+    new_note
+        .bind_property("sensitive", &new_note_menu, "sensitive")
+        .sync_create()
+        .build();
     let save_now = button("Save / retry");
     let recover = button("Recovery");
     let copy = button("Copy draft");
     let export = button("Export draft…");
     let discard_ram = button("Discard unsaved changes…");
     let quit = button("Quit");
-    let editor_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let editor_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    editor_page.add_css_class("rs-editor-page");
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
     let browser = Browser::new(&list, &editor_page);
+    browser.list_header.append(&new_note);
     let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&gtk::Label::new(Some("RS Notes"))));
+    header.set_title_widget(Some(&adw::WindowTitle::new("RS Notes", "")));
     header.pack_start(&browser.back);
     header.pack_start(&browser.sidebar_toggle);
-    header.pack_start(&new_note);
+    let message = gtk::Label::new(None);
+    message.set_xalign(0.0);
+    message.set_wrap(true);
+    message.set_max_width_chars(42);
+    message.set_margin_top(12);
+    message.set_margin_bottom(12);
+    message.set_margin_start(12);
+    message.set_margin_end(12);
+    let notice_button = gtk::MenuButton::builder()
+        .icon_name("dialog-information-symbolic")
+        .tooltip_text(tr("Last message"))
+        .visible(false)
+        .build();
+    let notice_popover = gtk::Popover::new();
+    notice_popover.set_child(Some(&message));
+    notice_button.set_popover(Some(&notice_popover));
+    header.pack_end(&notice_button);
     let menu = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .tooltip_text(tr("Main menu"))
         .build();
     let popover = gtk::Popover::new();
-    let menu_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    for item in [
-        &open,
-        &create_library,
-        &browser.import,
-        &save_now,
-        &recover,
-        &copy,
-        &export,
-        &browser.save_copy,
-        &discard_ram,
-        &browser.rebuild,
-        &browser.preferences,
-        &quit,
-    ] {
-        menu_content.append(item);
-        let popover = popover.clone();
-        item.connect_clicked(move |_| popover.popdown());
-    }
+    let menu_content = chrome::popover_body();
+    chrome::append_menu_items(&menu_content, &popover, &[&new_note_menu, &browser.import]);
+    chrome::separator(&menu_content);
+    chrome::append_menu_items(
+        &menu_content,
+        &popover,
+        &[&open, &create_library, &recover, &browser.rebuild],
+    );
+    chrome::separator(&menu_content);
+    chrome::append_menu_items(&menu_content, &popover, &[&browser.preferences, &quit]);
     popover.set_child(Some(&menu_content));
     menu.set_popover(Some(&popover));
     header.pack_end(&menu);
-    root.append(&header);
-    let note_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    for item in [
-        &browser.pin,
-        &browser.move_note,
-        &browser.delete_note,
-        &browser.restore,
-        &browser.purge,
-        &browser.focus,
-    ] {
-        note_actions.append(item);
-    }
-    let note_actions_scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .child(&note_actions)
+    toolbar_view.add_top_bar(&header);
+
+    let editor_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    editor_toolbar.set_widget_name("editor-toolbar");
+    editor_toolbar.add_css_class("rs-editor-toolbar");
+    let editor_actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    editor_actions.add_css_class("rs-tool-group");
+    let undo = chrome::icon_button("edit-undo-symbolic", "Undo");
+    let redo = chrome::icon_button("edit-redo-symbolic", "Redo");
+    editor_actions.append(&undo);
+    editor_actions.append(&redo);
+    editor_toolbar.append(&editor_actions);
+    let format_actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    format_actions.add_css_class("rs-tool-group");
+    let format_menu = gtk::MenuButton::builder()
+        .label("Aa")
+        .tooltip_text(tr("Format text"))
         .build();
-    editor_page.append(&note_actions_scroll);
-    let editor_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let mode_button = button("Rich mode");
-    editor_actions.append(&mode_button);
-    let undo = button("Undo");
-    let redo = button("Redo");
-    let bold = button("Bold");
-    let strike = button("Strike");
-    let code = button("Code");
-    let clear_bold = button("Remove bold");
-    let clear_italic = button("Remove italic");
-    let clear_strike = button("Remove strike");
-    let clear_code = button("Remove code");
-    let italic = button("Italic");
-    let heading = button("Heading");
-    let checklist = button("Checklist");
+    format_menu.add_css_class("flat");
+    format_menu.add_css_class("rs-format-trigger");
+    format_menu.set_widget_name("format-menu");
+    format_menu.update_property(&[gtk::accessible::Property::Label(&tr("Format text"))]);
+    let format_popover = gtk::Popover::new();
+    let format_content = chrome::popover_body();
+    chrome::section(&format_content, "Text style");
+    let inline_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    inline_row.add_css_class("rs-format-row");
+    let bold = chrome::icon_button("format-text-bold-symbolic", "Bold");
+    let italic = chrome::icon_button("format-text-italic-symbolic", "Italic");
+    let strike = chrome::icon_button("format-text-strikethrough-symbolic", "Strike");
+    let code = chrome::icon_button("format-text-plaintext-symbolic", "Code");
+    for action in [&bold, &italic, &strike, &code] {
+        inline_row.append(action);
+        let popover = format_popover.clone();
+        action.connect_clicked(move |_| popover.popdown());
+    }
+    format_content.append(&inline_row);
+    chrome::separator(&format_content);
+    chrome::section(&format_content, "Paragraph style");
     let paragraph = button("Paragraph");
+    let heading = button("Heading");
     let h2 = button("H2");
     let h3 = button("H3");
     let quote = button("Quote");
@@ -1975,105 +2240,205 @@ fn present_shell(
     let indent = button("Indent");
     let outdent = button("Outdent");
     let rule = button("Rule");
+    chrome::append_menu_items(&format_content, &format_popover, &[&paragraph, &heading]);
+    let headings = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    chrome::append_menu_items(&headings, &format_popover, &[&h2, &h3]);
+    format_content.append(&headings);
+    chrome::append_menu_items(
+        &format_content,
+        &format_popover,
+        &[&quote, &unordered, &ordered],
+    );
+    let nesting = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    chrome::append_menu_items(&nesting, &format_popover, &[&outdent, &indent]);
+    format_content.append(&nesting);
     let link = button("Edit link");
     let unlink = button("Remove link");
     let open_link = button("Open link");
+    chrome::separator(&format_content);
+    chrome::append_menu_items(
+        &format_content,
+        &format_popover,
+        &[&link, &open_link, &unlink, &rule],
+    );
+    let clear_bold = button("Remove bold");
+    let clear_italic = button("Remove italic");
+    let clear_strike = button("Remove strike");
+    let clear_code = button("Remove code");
+    let clear_content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    chrome::append_menu_items(
+        &clear_content,
+        &format_popover,
+        &[&clear_bold, &clear_italic, &clear_strike, &clear_code],
+    );
+    let clear_more = gtk::Expander::builder()
+        .label(tr("Remove formatting"))
+        .child(&clear_content)
+        .margin_top(6)
+        .build();
+    format_content.append(&clear_more);
+    let format_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(460)
+        .propagate_natural_height(true)
+        .child(&format_content)
+        .build();
+    format_popover.set_child(Some(&format_scroll));
+    format_menu.set_popover(Some(&format_popover));
+    format_actions.append(&format_menu);
+    let checklist = chrome::icon_button("view-list-symbolic", "Checklist");
+    format_actions.append(&checklist);
+    editor_toolbar.append(&format_actions);
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    editor_toolbar.append(&spacer);
+    editor_toolbar.append(&browser.pin);
+    let find_toggle = chrome::icon_button("edit-find-symbolic", "Find in note");
+    find_toggle.set_widget_name("find-in-note");
+    editor_toolbar.append(&find_toggle);
+    editor_toolbar.append(&browser.focus);
+    browser.restore.add_css_class("suggested-action");
+    editor_toolbar.append(&browser.restore);
+    let note_menu = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text(tr("Note actions"))
+        .build();
+    note_menu.add_css_class("flat");
+    let note_popover = gtk::Popover::new();
+    let note_content = chrome::popover_body();
+    let mode_button = button("Rich mode");
+    chrome::append_menu_items(&note_content, &note_popover, &[&mode_button, &save_now]);
+    chrome::separator(&note_content);
+    let clipboard_actions = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let copy_markdown = button("Copy Markdown");
-    let toggle_task = button("Toggle task");
     let paste_md = button("Paste Markdown");
     let paste_plain = button("Paste plain text");
-    for action in [
-        &undo,
-        &redo,
-        &bold,
-        &italic,
-        &heading,
-        &checklist,
-        &toggle_task,
-        &copy_markdown,
-        &paste_md,
-        &paste_plain,
-    ] {
-        editor_actions.append(action);
-    }
-    let format_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    for action in [
-        &strike,
-        &code,
-        &clear_bold,
-        &clear_italic,
-        &clear_strike,
-        &clear_code,
-        &paragraph,
-        &h2,
-        &h3,
-        &quote,
-        &ordered,
-        &unordered,
-        &indent,
-        &outdent,
-        &rule,
-        &link,
-        &unlink,
-        &open_link,
-    ] {
-        format_actions.append(action);
-    }
-    // Avoid forcing a huge minimum window width as the PoC grows.
-    let editor_scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .child(&editor_actions)
-        .build();
-    let format_scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .child(&format_actions)
-        .build();
-    editor_page.append(&editor_scroll);
-    editor_page.append(&format_scroll);
+    let toggle_task = button("Toggle task");
+    chrome::append_menu_items(
+        &clipboard_actions,
+        &note_popover,
+        &[&copy_markdown, &paste_md, &paste_plain, &toggle_task],
+    );
+    note_content.append(&clipboard_actions);
+    chrome::separator(&note_content);
+    browser.move_note.set_label(&tr("Move note…"));
+    browser
+        .delete_note
+        .set_label(&tr("Move to Recently Deleted…"));
+    chrome::append_menu_items(
+        &note_content,
+        &note_popover,
+        &[&copy, &export, &browser.save_copy, &browser.move_note],
+    );
+    chrome::separator(&note_content);
+    chrome::append_menu_items(
+        &note_content,
+        &note_popover,
+        &[&browser.delete_note, &browser.purge, &discard_ram],
+    );
+    note_popover.set_child(Some(&note_content));
+    note_menu.set_popover(Some(&note_popover));
+    editor_toolbar.append(&note_menu);
+    editor_page.append(&editor_toolbar);
+
     let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    find_row.add_css_class("rs-findbar");
     let find_entry = gtk::SearchEntry::new();
     find_entry.set_placeholder_text(Some(&tr("Find in note")));
     find_entry.set_hexpand(true);
     let find_count = gtk::Label::new(None);
-    let find_next = gtk::Button::from_icon_name("go-down-symbolic");
-    find_next.set_tooltip_text(Some(&tr("Next match")));
-    let find_prev = gtk::Button::from_icon_name("go-up-symbolic");
-    find_prev.set_tooltip_text(Some(&tr("Previous match")));
+    find_count.add_css_class("dim-label");
+    let find_next = chrome::icon_button("go-down-symbolic", "Next match");
+    let find_prev = chrome::icon_button("go-up-symbolic", "Previous match");
+    let find_close = chrome::icon_button("window-close-symbolic", "Close search");
     find_row.append(&find_entry);
     find_row.append(&find_count);
     find_row.append(&find_prev);
     find_row.append(&find_next);
-    editor_page.append(&find_row);
+    find_row.append(&find_close);
+    let find_bar = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .reveal_child(false)
+        .child(&find_row)
+        .build();
+    editor_page.append(&find_bar);
+    let input_banner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    input_banner.add_css_class("rs-input-banner");
+    input_banner.append(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+    let held_label = gtk::Label::new(Some(&tr("Some text needs your review. Your note is kept.")));
+    held_label.set_xalign(0.0);
+    held_label.set_wrap(true);
+    held_label.set_hexpand(true);
+    input_banner.append(&held_label);
     let copy_rejected = browser.copy_rejected.clone();
-    editor_page.append(&copy_rejected);
-    let message = gtk::Label::new(Some(&tr("Starting core…")));
-    message.set_xalign(0.0);
-    message.set_wrap(true);
-    root.append(&message);
+    copy_rejected.set_label(&tr("Review text"));
+    input_banner.append(&copy_rejected);
+    input_banner.set_visible(false);
+    editor_page.append(&input_banner);
     let text = gtk::TextView::new();
+    text.add_css_class("rs-editor-text");
     text.set_monospace(true);
-    text.set_left_margin(22);
-    text.set_right_margin(22);
-    text.set_top_margin(18);
-    text.set_bottom_margin(24);
+    text.set_left_margin(36);
+    text.set_right_margin(36);
+    text.set_top_margin(28);
+    text.set_bottom_margin(44);
+    text.set_pixels_above_lines(2);
+    text.set_pixels_below_lines(4);
     text.set_wrap_mode(gtk::WrapMode::WordChar);
     text.set_editable(false);
     text.buffer().set_enable_undo(false);
     let editor_scroll = gtk::ScrolledWindow::builder()
         .vexpand(true)
+        .hexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&text)
         .build();
-    editor_page.append(&editor_scroll);
-    browser.append_to(&root);
+    editor_scroll.add_css_class("rs-editor-scroll");
+    let reading_width = adw::Clamp::builder()
+        .maximum_size(960)
+        .tightening_threshold(760)
+        .vexpand(true)
+        .child(&editor_scroll)
+        .build();
+    let document = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    document.append(&reading_width);
+    let footer = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    footer.add_css_class("rs-editor-footer");
+    let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let status = gtk::Label::new(Some(&tr("No note selected")));
     status.set_xalign(0.0);
+    status.set_wrap(true);
+    status.set_hexpand(true);
+    status.add_css_class("rs-status");
+    let mode_status = gtk::Label::new(None);
+    mode_status.add_css_class("rs-mode-label");
+    status_row.append(&status);
+    status_row.append(&mode_status);
+    footer.append(&status_row);
     let recovery_status = gtk::Label::new(None);
     recovery_status.set_xalign(0.0);
-    editor_page.append(&status);
-    editor_page.append(&recovery_status);
-    window.set_content(Some(&root));
+    recovery_status.set_wrap(true);
+    recovery_status.add_css_class("rs-status");
+    footer.append(&recovery_status);
+    document.append(&footer);
+    let empty_new = button("New note");
+    empty_new.add_css_class("suggested-action");
+    empty_new.add_css_class("pill");
+    empty_new.set_halign(gtk::Align::Center);
+    let empty_editor = adw::StatusPage::builder()
+        .icon_name("document-edit-symbolic")
+        .title(tr("Select a note"))
+        .description(tr("Choose a note, or start a new one."))
+        .child(&empty_new)
+        .build();
+    let editor_stack = gtk::Stack::new();
+    editor_stack.set_vexpand(true);
+    editor_stack.set_hexpand(true);
+    editor_stack.add_named(&empty_editor, Some("empty"));
+    editor_stack.add_named(&document, Some("document"));
+    editor_page.append(&editor_stack);
+    browser.append_to(&root);
+    window.set_content(Some(&toolbar_view));
     let recovery_view = RecoveryView::new(&window);
     let shell = Rc::new_cyclic(|weak| {
         RefCell::new(Shell {
@@ -2084,6 +2449,9 @@ fn present_shell(
             status,
             recovery_status,
             message,
+            notice_button,
+            toast_overlay,
+            notice: RefCell::new(None),
             new_note: new_note.clone(),
             save_now: save_now.clone(),
             open: open.clone(),
@@ -2115,6 +2483,7 @@ fn present_shell(
             exit_without_core: false,
             input_blocked: false,
             native_action: 0,
+            native_pending: false,
             native_refused: false,
             paste_pending: false,
             link_pending: false,
@@ -2123,8 +2492,15 @@ fn present_shell(
             render_pending: false,
             rejected_input: None,
             mode_button: mode_button.clone(),
+            mode_status,
+            editor_toolbar,
+            editor_stack,
+            empty_new: empty_new.clone(),
             editor_actions: editor_actions.clone(),
             format_actions: format_actions.clone(),
+            clipboard_actions,
+            input_banner,
+            find_bar,
             find_entry: find_entry.clone(),
             find_count: find_count.clone(),
             rendering: Rc::new(Cell::new(false)),
@@ -2143,12 +2519,14 @@ fn present_shell(
             choose(&shell, OpenMode::CreateEmpty);
         }
     });
-    let weak = Rc::downgrade(&shell);
-    new_note.connect_clicked(move |_| {
-        if let Some(shell) = weak.upgrade() {
-            shell.borrow_mut().queue(Action::Create(String::new()));
-        }
-    });
+    for source in [&new_note, &new_note_menu, &empty_new] {
+        let weak = Rc::downgrade(&shell);
+        source.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.borrow_mut().queue(Action::Create(String::new()));
+            }
+        });
+    }
     let weak = Rc::downgrade(&shell);
     save_now.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
@@ -2435,6 +2813,7 @@ fn present_shell(
             return gtk::glib::Propagation::Proceed;
         };
         let mut shell = shell.borrow_mut();
+        shell.flush_native_input();
         if shell.preedit.get() || shell.native_action != 0 || !shell.can_edit() {
             return gtk::glib::Propagation::Proceed;
         }
@@ -2447,7 +2826,7 @@ fn present_shell(
                 Key::b | Key::B => shell.mark(Mark::Bold),
                 Key::i | Key::I => shell.mark(Mark::Italic),
                 Key::f | Key::F if !shift => {
-                    shell.find_entry.grab_focus();
+                    shell.open_find();
                 }
                 Key::g | Key::G => shell.paint_find(Some(!shift)),
                 _ => return gtk::glib::Propagation::Proceed,
@@ -2481,9 +2860,10 @@ fn present_shell(
     let weak = Rc::downgrade(&shell);
     text.connect_copy_clipboard(move |view| {
         if let Some(shell) = weak.upgrade()
-            && let Ok(shell) = shell.try_borrow()
+            && let Ok(mut shell) = shell.try_borrow_mut()
             && shell.draft.is_some()
         {
+            shell.flush_native_input();
             shell.copy_selection(false);
             view.stop_signal_emission_by_name("copy-clipboard");
         }
@@ -2493,6 +2873,7 @@ fn present_shell(
         if let Some(shell) = weak.upgrade()
             && let Ok(mut shell) = shell.try_borrow_mut()
         {
+            shell.flush_native_input();
             shell.paste(crate::editor::paste::PasteMode::Standard);
         }
         view.stop_signal_emission_by_name("paste-clipboard");
@@ -2517,10 +2898,24 @@ fn present_shell(
     let weak = Rc::downgrade(&shell);
     copy_rejected.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
-            let mut shell = shell.borrow_mut();
-            if let Some(text) = shell.rejected_input.take() {
-                shell.text.clipboard().set_text(&text);
+            shell.borrow_mut().review_retained_input();
+        }
+    });
+    let weak = Rc::downgrade(&shell);
+    find_toggle.connect_clicked(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            let shell = shell.borrow();
+            if shell.find_bar.reveals_child() {
+                shell.close_find();
+            } else {
+                shell.open_find();
             }
+        }
+    });
+    let weak = Rc::downgrade(&shell);
+    find_close.connect_clicked(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            shell.borrow().close_find();
         }
     });
     let weak = Rc::downgrade(&shell);
@@ -2531,6 +2926,21 @@ fn present_shell(
             shell.paint_find(None);
         }
     });
+    let weak = Rc::downgrade(&shell);
+    find_entry.connect_stop_search(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            shell.borrow().close_find();
+        }
+    });
+    for (signal, forward) in [("next-match", true), ("previous-match", false)] {
+        let weak = Rc::downgrade(&shell);
+        find_entry.connect_local(signal, false, move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.borrow().paint_find(Some(forward));
+            }
+            None
+        });
+    }
     for (button, forward) in [(find_next, true), (find_prev, false)] {
         let weak = Rc::downgrade(&shell);
         button.connect_clicked(move |_| {

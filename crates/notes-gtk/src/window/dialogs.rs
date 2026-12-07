@@ -306,7 +306,10 @@ pub(super) fn wire_management(shell: &Rc<RefCell<Shell>>) {
         .borrow()
         .browser
         .search
-        .connect_search_changed(move |_| {
+        .connect_search_changed(move |entry| {
+            if !entry.text().is_empty() {
+                entry.set_visible(true);
+            }
             if let Some(shell) = weak.upgrade()
                 && let Ok(mut shell) = shell.try_borrow_mut()
             {
@@ -314,29 +317,41 @@ pub(super) fn wire_management(shell: &Rc<RefCell<Shell>>) {
             }
         });
     let weak = Rc::downgrade(shell);
-    shell
-        .borrow()
-        .browser
-        .search
-        .connect_stop_search(move |entry| {
-            entry.set_text("");
-            if let Some(shell) = weak.upgrade()
-                && let Ok(mut shell) = shell.try_borrow_mut()
-            {
-                shell.query_changed();
-            }
-        });
+    shell.borrow().browser.search.connect_stop_search(move |_| {
+        if let Some(shell) = weak.upgrade()
+            && let Ok(mut shell) = shell.try_borrow_mut()
+        {
+            shell.close_global_search();
+        }
+    });
     let weak = Rc::downgrade(shell);
     shell
         .borrow()
         .browser
-        .sort
-        .connect_selected_notify(move |dropdown| {
+        .search_button
+        .connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.borrow_mut().open_global_search();
+            }
+        });
+    let choices = shell.borrow().browser.sort_choices.clone();
+    for (index, choice) in choices.into_iter().enumerate() {
+        let weak = Rc::downgrade(shell);
+        let popover = shell
+            .borrow()
+            .browser
+            .sort
+            .popover()
+            .map(|popover| popover.downgrade());
+        choice.connect_toggled(move |choice| {
+            if !choice.is_active() {
+                return;
+            }
             let Some(shell) = weak.upgrade() else {
                 return;
             };
             let mut shell = shell.borrow_mut();
-            let (field, direction) = match dropdown.selected() {
+            let (field, direction) = match index {
                 1 => (SortField::UpdatedAt, SortDirection::Asc),
                 2 => (SortField::CreatedAt, SortDirection::Desc),
                 3 => (SortField::Title, SortDirection::Asc),
@@ -350,6 +365,23 @@ pub(super) fn wire_management(shell: &Rc<RefCell<Shell>>) {
                 .is_ok()
             {
                 shell.refresh_list = true;
+            }
+            drop(shell);
+            if let Some(popover) = popover.as_ref().and_then(gtk::glib::WeakRef::upgrade) {
+                popover.popdown();
+            }
+        });
+    }
+    let weak = Rc::downgrade(shell);
+    shell
+        .borrow()
+        .browser
+        .split_view
+        .connect_show_sidebar_notify(move |view| {
+            if let Some(shell) = weak.upgrade()
+                && let Ok(mut shell) = shell.try_borrow_mut()
+            {
+                shell.sidebar_visibility_changed(view.shows_sidebar());
             }
         });
     let weak = Rc::downgrade(shell);
@@ -536,10 +568,7 @@ pub(super) fn wire_management(shell: &Rc<RefCell<Shell>>) {
                     shell.force_save = true;
                 }
                 Key::k | Key::K => {
-                    shell.browser.page = Page::List;
-                    shell.leave_focus();
-                    shell.apply_layout();
-                    shell.browser.search.grab_focus();
+                    shell.open_global_search();
                 }
                 Key::q | Key::Q => shell.request_quit(),
                 Key::m | Key::M if shift => shell.mode(),
@@ -554,13 +583,10 @@ pub(super) fn wire_management(shell: &Rc<RefCell<Shell>>) {
             return gtk::glib::Propagation::Stop;
         }
         if key == Key::Escape {
-            if shell.find_entry.has_focus() {
-                shell.find_entry.set_text("");
-                shell.paint_find(None);
-                shell.text.grab_focus();
-            } else if !shell.browser.state.query().is_empty() {
-                shell.browser.search.set_text("");
-                shell.query_changed();
+            if shell.find_bar.reveals_child() {
+                shell.close_find();
+            } else if shell.browser.search.is_visible() {
+                shell.close_global_search();
             } else {
                 shell.back();
             }

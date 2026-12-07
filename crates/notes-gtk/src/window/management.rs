@@ -19,6 +19,7 @@ pub(super) struct NoteRow {
     stamp: Option<Timestamp>,
     expires: Option<Timestamp>,
     pinned: bool,
+    folder: Option<FolderId>,
     pub(super) location: NoteLocationKind,
 }
 
@@ -38,6 +39,7 @@ impl From<NoteSummary> for NoteRow {
             stamp: Some(note.updated_at),
             expires: None,
             pinned: note.pinned,
+            folder: Some(note.folder_id),
             location: NoteLocationKind::Active,
         }
     }
@@ -53,6 +55,7 @@ impl From<SearchHit> for NoteRow {
             stamp: None,
             expires: None,
             pinned: false,
+            folder: None,
             location: NoteLocationKind::Active,
         }
     }
@@ -68,6 +71,7 @@ impl From<TrashInfo> for NoteRow {
             stamp: Some(note.deleted_at),
             expires: Some(note.expires_at),
             pinned: false,
+            folder: Some(note.original_folder_id),
             location: NoteLocationKind::Trash,
         }
     }
@@ -107,12 +111,17 @@ pub(super) struct Browser {
     pub(super) dialog_pending: bool,
     sidebar_rows: Vec<Collection>,
     sidebar: gtk::Box,
+    pub(super) split_view: adw::OverlaySplitView,
     pub(super) sidebar_list: gtk::ListBox,
     pub(super) list_page: gtk::Box,
+    pub(super) list_header: gtk::Box,
     pub(super) editor_page: gtk::Box,
     pub(super) search: gtk::SearchEntry,
-    pub(super) sort: gtk::DropDown,
+    pub(super) search_button: gtk::Button,
+    pub(super) sort: gtk::MenuButton,
+    pub(super) sort_choices: Vec<gtk::CheckButton>,
     title: gtk::Label,
+    count: gtk::Label,
     pub(super) empty: gtk::Label,
     issue: gtk::Label,
     pub(super) back: gtk::Button,
@@ -157,23 +166,20 @@ fn label(text: &str, class: &str) -> gtk::Label {
 
 impl Browser {
     pub(super) fn new(list: &gtk::ListBox, editor_page: &gtk::Box) -> Self {
-        let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        sidebar.set_width_request(190);
+        let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar.add_css_class("sidebar");
-        let heading = label(&tr("Library"), "title-4");
-        heading.set_margin_top(12);
-        heading.set_margin_start(12);
-        sidebar.append(&heading);
-        let sidebar_list = gtk::ListBox::new();
-        sidebar_list.set_activate_on_single_click(true);
-        sidebar_list.add_css_class("navigation-sidebar");
-        let scroll = gtk::ScrolledWindow::builder()
-            .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&sidebar_list)
-            .build();
-        sidebar.append(&scroll);
-        let new_folder = button("New folder…");
+        sidebar.add_css_class("rs-sidebar");
+        let sidebar_header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        sidebar_header.add_css_class("rs-collection-header");
+        sidebar_header.set_margin_top(12);
+        sidebar_header.set_margin_bottom(12);
+        sidebar_header.set_margin_start(16);
+        sidebar_header.set_margin_end(12);
+        let heading = label(&tr("Library"), "heading");
+        heading.set_hexpand(true);
+        sidebar_header.append(&heading);
+        let new_folder = icon_button("folder-new-symbolic", "New folder…");
+        new_folder.add_css_class("flat");
         let rename_folder = button("Rename folder…");
         let move_folder = button("Move folder…");
         let delete_folder = button("Delete folder…");
@@ -181,63 +187,172 @@ impl Browser {
             .icon_name("view-more-symbolic")
             .tooltip_text(tr("Folder actions"))
             .build();
+        folders_menu.add_css_class("flat");
+        folders_menu.update_property(&[gtk::accessible::Property::Label(&tr("Folder actions"))]);
         let popover = gtk::Popover::new();
-        let folder_actions = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let folder_actions = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        folder_actions.set_margin_top(4);
+        folder_actions.set_margin_bottom(4);
         for action in [&rename_folder, &move_folder, &delete_folder] {
+            action.add_css_class("flat");
+            action.set_halign(gtk::Align::Fill);
             folder_actions.append(action);
-            let popover = popover.clone();
-            action.connect_clicked(move |_| popover.popdown());
+            let popover = popover.downgrade();
+            action.connect_clicked(move |_| {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+            });
         }
         popover.set_child(Some(&folder_actions));
         folders_menu.set_popover(Some(&popover));
-        let folder_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        new_folder.set_hexpand(true);
-        folder_row.append(&new_folder);
-        folder_row.append(&folders_menu);
-        sidebar.append(&folder_row);
+        sidebar_header.append(&new_folder);
+        sidebar_header.append(&folders_menu);
+        sidebar.append(&sidebar_header);
+        let sidebar_list = gtk::ListBox::new();
+        sidebar_list.set_activate_on_single_click(true);
+        sidebar_list.add_css_class("navigation-sidebar");
+        sidebar_list.set_margin_start(6);
+        sidebar_list.set_margin_end(6);
+        let scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&sidebar_list)
+            .build();
+        sidebar.append(&scroll);
 
-        let list_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        list_page.set_width_request(260);
+        let list_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        list_page.set_width_request(300);
+        list_page.add_css_class("rs-note-list");
+        let list_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        list_header.add_css_class("rs-collection-header");
+        list_header.set_margin_top(14);
+        list_header.set_margin_bottom(14);
+        list_header.set_margin_start(18);
+        list_header.set_margin_end(14);
+        let heading = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        heading.set_hexpand(true);
         let title = label(&tr("All Notes"), "title-3");
-        title.set_margin_start(12);
-        title.set_margin_top(12);
-        list_page.append(&title);
+        title.add_css_class("rs-collection-title");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title.set_max_width_chars(20);
+        let count = label("", "dim-label");
+        count.add_css_class("rs-collection-count");
+        count.add_css_class("caption");
+        heading.append(&title);
+        heading.append(&count);
+        list_header.append(&heading);
+        let search_button =
+            icon_button("system-search-symbolic", "Search all active notes (Ctrl+K)");
+        search_button.add_css_class("flat");
+        search_button.set_valign(gtk::Align::Center);
+        list_header.append(&search_button);
+        let sort = gtk::MenuButton::builder()
+            .icon_name("view-sort-ascending-symbolic")
+            .tooltip_text(tr("Sort notes"))
+            .valign(gtk::Align::Center)
+            .build();
+        sort.add_css_class("flat");
+        sort.update_property(&[gtk::accessible::Property::Label(&tr("Sort notes"))]);
+        let sort_popover = gtk::Popover::new();
+        let sort_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        sort_content.set_margin_top(8);
+        sort_content.set_margin_bottom(8);
+        sort_content.set_margin_start(8);
+        sort_content.set_margin_end(8);
+        let sort_heading = label(&tr("Sort notes"), "heading");
+        sort_heading.set_margin_bottom(4);
+        sort_content.append(&sort_heading);
+        let mut sort_choices = Vec::<gtk::CheckButton>::new();
+        for name in [
+            "Last edited: newest",
+            "Last edited: oldest",
+            "Created: newest",
+            "Title: A–Z",
+            "Title: Z–A",
+        ] {
+            let choice = gtk::CheckButton::with_label(&tr(name));
+            if let Some(first) = sort_choices.first() {
+                choice.set_group(Some(first));
+            } else {
+                choice.set_active(true);
+            }
+            choice.set_margin_top(4);
+            choice.set_margin_bottom(4);
+            sort_content.append(&choice);
+            sort_choices.push(choice);
+        }
+        sort_popover.set_child(Some(&sort_content));
+        sort.set_popover(Some(&sort_popover));
+        list_header.append(&sort);
+        list_page.append(&list_header);
         let search = gtk::SearchEntry::new();
         search.set_search_delay(0);
         search.set_placeholder_text(Some(&tr("Search all notes")));
         search.set_tooltip_text(Some(&tr("Search all active notes (Ctrl+K)")));
+        search.set_margin_start(12);
+        search.set_margin_end(12);
+        search.set_margin_bottom(12);
+        search.set_visible(false);
         list_page.append(&search);
-        let names = [
-            tr("Last edited: newest"),
-            tr("Last edited: oldest"),
-            tr("Created: newest"),
-            tr("Title: A–Z"),
-            tr("Title: Z–A"),
-        ];
-        let names = names.iter().map(|name| name.as_str()).collect::<Vec<_>>();
-        let sort = gtk::DropDown::from_strings(&names);
-        sort.set_tooltip_text(Some(&tr("Sort notes")));
-        list_page.append(&sort);
         let issue = label("", "warning");
+        issue.add_css_class("caption");
         issue.set_wrap(true);
+        issue.set_margin_start(16);
+        issue.set_margin_end(16);
+        issue.set_margin_bottom(12);
         issue.set_visible(false);
         list_page.append(&issue);
         let empty = label(&tr("Open or create a library to begin."), "dim-label");
         empty.set_wrap(true);
-        empty.set_margin_start(12);
-        empty.set_margin_end(12);
-        list_page.append(&empty);
+        empty.set_justify(gtk::Justification::Center);
+        empty.set_xalign(0.5);
+        empty.set_max_width_chars(24);
+        let empty_state = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        empty_state.add_css_class("rs-empty-state");
+        empty_state.set_margin_start(24);
+        empty_state.set_margin_end(24);
+        empty_state.set_valign(gtk::Align::Center);
+        empty_state.set_vexpand(true);
+        let empty_icon = gtk::Image::from_icon_name("text-x-generic-symbolic");
+        empty_icon.set_pixel_size(40);
+        empty_icon.add_css_class("dim-label");
+        empty_state.append(&empty_icon);
+        empty_state.append(&empty);
+        empty
+            .bind_property("visible", &empty_state, "visible")
+            .sync_create()
+            .build();
+        list_page.append(&empty_state);
         list.set_activate_on_single_click(true);
-        list.add_css_class("boxed-list");
+        list.add_css_class("rs-notes");
+        list.set_margin_start(8);
+        list.set_margin_end(8);
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(list)
             .build();
+        empty
+            .bind_property("visible", &scroll, "visible")
+            .invert_boolean()
+            .sync_create()
+            .build();
         list_page.append(&scroll);
         let empty_trash = button("Empty Recently Deleted…");
+        empty_trash.set_visible(false);
         empty_trash.add_css_class("destructive-action");
+        empty_trash.set_margin_top(8);
+        empty_trash.set_margin_bottom(12);
+        empty_trash.set_margin_start(12);
+        empty_trash.set_margin_end(12);
         list_page.append(&empty_trash);
+        let split_view = adw::OverlaySplitView::new();
+        split_view.set_min_sidebar_width(220.0);
+        split_view.set_max_sidebar_width(260.0);
+        split_view.set_sidebar_width_fraction(0.2);
+        split_view.set_show_sidebar(false);
+        split_view.set_sidebar(Some(&sidebar));
         Self {
             state: Collections::default(),
             catalog: None,
@@ -248,12 +363,17 @@ impl Browser {
             dialog_pending: false,
             sidebar_rows: Vec::new(),
             sidebar,
+            split_view,
             sidebar_list,
             list_page,
+            list_header,
             editor_page: editor_page.clone(),
             search,
+            search_button,
             sort,
+            sort_choices,
             title,
+            count,
             empty,
             issue,
             back: icon_button("go-previous-symbolic", "Back"),
@@ -284,12 +404,13 @@ impl Browser {
     pub(super) fn append_to(&self, parent: &gtk::Box) {
         let panes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         panes.set_vexpand(true);
-        panes.append(&self.sidebar);
         panes.append(&self.list_page);
         self.editor_page.set_hexpand(true);
         self.editor_page.set_vexpand(true);
         panes.append(&self.editor_page);
-        parent.append(&panes);
+        self.split_view.set_content(Some(&panes));
+        self.split_view.set_vexpand(true);
+        parent.append(&self.split_view);
     }
 
     pub(super) fn collection_at(&self, index: i32) -> Option<Collection> {
@@ -340,9 +461,32 @@ impl Shell {
         }
     }
 
+    pub(super) fn open_global_search(&mut self) {
+        if self.preedit.get() || self.native_action != 0 {
+            self.tell(&tr("Finish or cancel IME composition before leaving."));
+            return;
+        }
+        self.browser.page = Page::List;
+        self.leave_focus();
+        if self.window.width() < 1100 {
+            self.browser.show_sidebar = false;
+        }
+        self.browser.search.set_visible(true);
+        self.apply_layout();
+        self.browser.search.grab_focus();
+    }
+
+    pub(super) fn close_global_search(&mut self) {
+        self.browser.search.set_text("");
+        self.query_changed();
+        self.browser.search.set_visible(false);
+        self.list.grab_focus();
+    }
+
     pub(super) fn update_collection_title(&self) {
-        let title = if !self.browser.state.query().is_empty() {
-            tr("Search results — All Notes").to_string()
+        let searching = !self.browser.state.query().is_empty();
+        let title = if searching {
+            tr("Search results").to_string()
         } else {
             match self.browser.state.collection {
                 Collection::All => tr("All Notes").to_string(),
@@ -350,11 +494,43 @@ impl Shell {
                 Collection::Folder(_) => self
                     .browser
                     .selected_folder()
-                    .map(|folder| folder.name.clone())
+                    .map(|folder| {
+                        if folder.protected {
+                            tr("Notes").to_string()
+                        } else {
+                            folder.name.clone()
+                        }
+                    })
                     .unwrap_or_else(|| tr("Folder").to_string()),
             }
         };
         self.browser.title.set_text(&title);
+        self.browser.title.set_tooltip_text(Some(&title));
+        self.browser
+            .list_header
+            .update_property(&[gtk::accessible::Property::Label(&title)]);
+        let count = if searching && (self.refresh_list || self.latest_list.is_some()) {
+            None
+        } else if searching {
+            u64::try_from(self.rows.len()).ok()
+        } else {
+            self.browser
+                .catalog
+                .as_ref()
+                .and_then(|catalog| match self.browser.state.collection {
+                    Collection::All => Some(catalog.active_total),
+                    Collection::Trash => Some(catalog.trash_total),
+                    Collection::Folder(id) => catalog
+                        .folders
+                        .iter()
+                        .find(|folder| folder.id == id)
+                        .map(|folder| folder.direct_note_count),
+                })
+        };
+        self.browser
+            .count
+            .set_text(&count.map(note_count).unwrap_or_default());
+        self.browser.count.set_visible(count.is_some());
     }
 
     pub(super) fn select_collection(&mut self, collection: Collection) {
@@ -363,6 +539,7 @@ impl Shell {
             return;
         }
         self.browser.search.set_text("");
+        self.browser.search.set_visible(false);
         let retain = match collection {
             Collection::All => self.draft.is_some(),
             Collection::Folder(id) => self
@@ -389,37 +566,93 @@ impl Shell {
         let Some(catalog) = &self.browser.catalog else {
             return;
         };
+        let all_notes = tr("All Notes").to_string();
         let mut rows = vec![(
             Collection::All,
-            format!("{}  ({})", tr("All Notes"), catalog.active_total),
+            all_notes.clone(),
+            all_notes,
+            "view-list-symbolic",
+            catalog.active_total,
+            0,
         )];
         let mut folders = catalog.folders.iter().collect::<Vec<_>>();
         folders.sort_by_key(|folder| folder_path(&catalog.folders, folder.id).to_lowercase());
         for folder in folders {
             let path = folder_path(&catalog.folders, folder.id);
+            // Catalog names exclude path separators. Keep deep hierarchies
+            // legible without consuming the entire width with indentation.
+            let depth = path.matches(" / ").count().min(4) as i32;
             let name = if folder.protected {
                 tr("Notes").to_string()
             } else {
-                path
+                folder.name.clone()
+            };
+            let icon = if folder.protected {
+                "folder-documents-symbolic"
+            } else {
+                "folder-symbolic"
             };
             rows.push((
                 Collection::Folder(folder.id),
-                format!("{name}  ({})", folder.direct_note_count),
+                name,
+                path,
+                icon,
+                folder.direct_note_count,
+                depth,
             ));
         }
+        let trash = tr("Recently Deleted").to_string();
         rows.push((
             Collection::Trash,
-            format!("{}  ({})", tr("Recently Deleted"), catalog.trash_total),
+            trash.clone(),
+            trash,
+            "user-trash-symbolic",
+            catalog.trash_total,
+            0,
         ));
-        for (index, (collection, text)) in rows.into_iter().enumerate() {
-            let label = label(&text, "");
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_tooltip_text(Some(&text));
-            label.set_margin_top(10);
-            label.set_margin_bottom(10);
-            label.set_margin_start(10);
-            label.set_margin_end(10);
-            self.browser.sidebar_list.append(&label);
+        let mut folder_heading = false;
+        for (index, (collection, name, path, icon, count, depth)) in rows.into_iter().enumerate() {
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            content.set_margin_top(9);
+            content.set_margin_bottom(9);
+            content.set_margin_start(10 + depth * 12);
+            content.set_margin_end(10);
+            content.append(&gtk::Image::from_icon_name(icon));
+            let name_label = label(&name, "rs-folder-name");
+            name_label.set_hexpand(true);
+            name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            name_label.set_max_width_chars(20);
+            content.append(&name_label);
+            let count_label = label(&count.to_string(), "rs-folder-count");
+            count_label.add_css_class("dim-label");
+            count_label.add_css_class("caption");
+            content.append(&count_label);
+            let row = gtk::ListBoxRow::new();
+            row.add_css_class("rs-folder-row");
+            row.set_child(Some(&content));
+            row.set_tooltip_text(Some(&path));
+            row.update_property(&[gtk::accessible::Property::Label(&format!(
+                "{name}, {}",
+                note_count(count)
+            ))]);
+            self.browser.sidebar_list.append(&row);
+            if matches!(collection, Collection::Folder(_)) && !folder_heading {
+                let header = label(&tr("Folders"), "rs-section-heading");
+                header.add_css_class("caption");
+                header.add_css_class("dim-label");
+                header.set_margin_top(18);
+                header.set_margin_bottom(6);
+                header.set_margin_start(10);
+                row.set_header(Some(&header));
+                folder_heading = true;
+            } else if collection == Collection::Trash {
+                let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                separator.set_margin_top(12);
+                separator.set_margin_bottom(12);
+                separator.set_margin_start(10);
+                separator.set_margin_end(10);
+                row.set_header(Some(&separator));
+            }
             self.browser.sidebar_rows.push(collection);
             if collection == self.browser.state.collection {
                 self.browser.sidebar_list.select_row(
@@ -528,30 +761,39 @@ impl Shell {
         self.list.remove_all();
         let mut group = String::new();
         for (index, note) in rows.iter().enumerate() {
-            let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
             content.set_halign(gtk::Align::Fill);
-            content.set_margin_top(10);
-            content.set_margin_bottom(10);
-            content.set_margin_start(12);
-            content.set_margin_end(12);
-            let title = note
+            content.set_margin_top(12);
+            content.set_margin_bottom(12);
+            content.set_margin_start(14);
+            content.set_margin_end(14);
+            let title_text = note
                 .title
                 .as_deref()
                 .map(str::to_owned)
                 .unwrap_or_else(|| tr("Untitled").to_string());
-            let title = if note.pinned {
-                format!("★ {title}")
-            } else {
-                title
-            };
-            let title = label(&title, "heading");
+            let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let title = label(&title_text, "rs-note-title");
+            title.add_css_class("heading");
+            title.set_hexpand(true);
             title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            title.set_max_width_chars(32);
-            content.append(&title);
+            title.set_max_width_chars(30);
+            title_row.append(&title);
+            if note.pinned {
+                let pin = gtk::Image::from_icon_name("view-pin-symbolic");
+                pin.set_tooltip_text(Some(&tr("Pinned")));
+                pin.update_property(&[gtk::accessible::Property::Label(&tr("Pinned"))]);
+                title_row.append(&pin);
+            }
+            content.append(&title_row);
             if !note.preview.is_empty() {
-                let preview = label(&note.preview, "dim-label");
+                let preview = label(&note.preview, "rs-note-preview");
+                preview.add_css_class("dim-label");
+                preview.set_wrap(true);
+                preview.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                preview.set_lines(2);
                 preview.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                preview.set_max_width_chars(32);
+                preview.set_max_width_chars(30);
                 let attributes = gtk::pango::AttrList::new();
                 for range in &note.highlights {
                     if range.start >= range.end
@@ -571,22 +813,55 @@ impl Shell {
                 preview.set_attributes(Some(&attributes));
                 content.append(&preview);
             }
+            let metadata = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            metadata.add_css_class("dim-label");
             if let Some(stamp) = note.stamp {
-                let stamp = local_date(stamp);
                 let text = if let Some(expires) = note.expires {
                     format!(
                         "{} {} · {} {}",
                         tr("Deleted"),
-                        stamp,
+                        local_date(stamp),
                         tr("Expires"),
                         local_date(expires)
                     )
                 } else {
-                    stamp
+                    compact_date(stamp)
                 };
-                content.append(&label(&text, "caption"));
+                let date = label(&text, "rs-note-date");
+                date.add_css_class("caption");
+                date.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                date.set_tooltip_text(Some(&local_date(stamp)));
+                metadata.append(&date);
+            }
+            if self.browser.state.collection == Collection::All
+                && let Some(folder_id) = note.folder
+                && let Some(folder) = self.browser.catalog.as_ref().and_then(|catalog| {
+                    catalog.folders.iter().find(|folder| folder.id == folder_id)
+                })
+            {
+                let folder_name = if folder.protected {
+                    tr("Notes").to_string()
+                } else {
+                    folder.name.clone()
+                };
+                let folder = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                folder.set_hexpand(true);
+                folder.set_halign(gtk::Align::End);
+                let icon = gtk::Image::from_icon_name("folder-symbolic");
+                icon.set_pixel_size(12);
+                folder.append(&icon);
+                let name = label(&folder_name, "caption");
+                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                name.set_max_width_chars(16);
+                folder.append(&name);
+                folder.set_tooltip_text(Some(&folder_name));
+                metadata.append(&folder);
+            }
+            if metadata.first_child().is_some() {
+                content.append(&metadata);
             }
             let row = gtk::ListBoxRow::new();
+            row.add_css_class("rs-note-row");
             row.set_child(Some(&content));
             let next_group = if note.pinned {
                 tr("Pinned").to_string()
@@ -597,15 +872,16 @@ impl Shell {
             } else {
                 String::new()
             };
+            self.list.append(&row);
             if next_group != group && !next_group.is_empty() {
-                let header = label(&next_group, "heading");
-                header.set_margin_top(12);
-                header.set_margin_bottom(6);
-                header.set_margin_start(12);
+                let header = label(&next_group, "rs-section-heading");
+                header.add_css_class("heading");
+                header.set_margin_top(18);
+                header.set_margin_bottom(8);
+                header.set_margin_start(14);
                 row.set_header(Some(&header));
             }
             group = next_group;
-            self.list.append(&row);
             if selected == Some(note.id) {
                 self.list
                     .select_row(self.list.row_at_index(index as i32).as_ref());
@@ -623,6 +899,7 @@ impl Shell {
         };
         self.browser.empty.set_text(&tr(text));
         self.rows = rows;
+        self.update_collection_title();
     }
 
     pub(super) fn current_version(&self, id: NoteId) -> Option<NoteVersion> {
@@ -966,6 +1243,9 @@ impl Shell {
             .search
             .set_sensitive(self.library.is_some() && self.can(Capability::Search));
         self.browser
+            .search_button
+            .set_sensitive(self.library.is_some() && self.can(Capability::Search));
+        self.browser
             .sidebar_list
             .set_sensitive(idle && !self.preedit.get());
     }
@@ -996,28 +1276,59 @@ impl Shell {
         self.browser.layout = Some(current);
         let focus = self.browser.focus_mode;
         let compact = size == 0;
-        self.browser.sidebar.set_visible(
-            !focus
-                && if compact {
-                    self.browser.page == Page::Library
-                } else {
-                    size == 2 || self.browser.show_sidebar
-                },
-        );
+        let sidebar_shown = !focus
+            && if compact {
+                self.browser.page == Page::Library
+            } else {
+                self.browser.show_sidebar
+            };
+        // A drawer below the wide breakpoint prevents the library's minimum
+        // width from squeezing the document or blocking compact navigation.
+        self.browser.split_view.set_collapsed(size < 2);
+        self.browser.split_view.set_show_sidebar(sidebar_shown);
         self.browser
             .list_page
-            .set_visible(!focus && (!compact || self.browser.page == Page::List));
+            .set_visible(!focus && (!compact || self.browser.page != Page::Editor));
         self.browser
             .editor_page
             .set_visible(focus || !compact || self.browser.page == Page::Editor);
         self.browser.list_page.set_hexpand(compact);
         self.browser.sidebar.set_hexpand(compact);
         self.browser.back.set_visible(compact || focus);
-        self.browser.focus.set_tooltip_text(Some(&tr(if focus {
+        let sidebar_label = tr(if sidebar_shown {
+            "Hide library (F9)"
+        } else {
+            "Show library (F9)"
+        });
+        self.browser
+            .sidebar_toggle
+            .set_tooltip_text(Some(&sidebar_label));
+        self.browser
+            .sidebar_toggle
+            .update_property(&[gtk::accessible::Property::Label(&sidebar_label)]);
+        let focus_label = tr(if focus {
             "Leave focus mode (Ctrl+Shift+F)"
         } else {
             "Focus mode (Ctrl+Shift+F)"
-        })));
+        });
+        self.browser.focus.set_tooltip_text(Some(&focus_label));
+        self.browser
+            .focus
+            .update_property(&[gtk::accessible::Property::Label(&focus_label)]);
+    }
+
+    pub(super) fn sidebar_visibility_changed(&mut self, visible: bool) {
+        if self.window.width() < 700 {
+            if visible {
+                self.browser.page = Page::Library;
+            } else if self.browser.page == Page::Library {
+                self.browser.page = Page::List;
+            }
+        } else {
+            self.browser.show_sidebar = visible;
+        }
+        self.browser.layout = None;
+        self.apply_layout();
     }
 
     pub(super) fn toggle_sidebar(&mut self) {
@@ -1071,6 +1382,15 @@ impl Shell {
     }
 }
 
+fn note_count(count: u64) -> String {
+    tr(if count == 1 {
+        "{count} note"
+    } else {
+        "{count} notes"
+    })
+    .replace("{count}", &count.to_string())
+}
+
 fn local_datetime(stamp: Timestamp) -> Option<gtk::glib::DateTime> {
     gtk::glib::DateTime::from_iso8601(&stamp.to_rfc3339(), None)
         .ok()?
@@ -1083,6 +1403,17 @@ fn local_date(stamp: Timestamp) -> String {
         .and_then(|date| date.format("%x %H:%M").ok())
         .map(|text| text.to_string())
         .unwrap_or_else(|| stamp.to_rfc3339())
+}
+
+fn compact_date(stamp: Timestamp) -> String {
+    let Some(date) = local_datetime(stamp) else {
+        return local_date(stamp);
+    };
+    let today = gtk::glib::DateTime::now_local()
+        .is_ok_and(|now| date.year() == now.year() && date.day_of_year() == now.day_of_year());
+    date.format(if today { "%H:%M" } else { "%x" })
+        .map(|text| text.to_string())
+        .unwrap_or_else(|_| local_date(stamp))
 }
 
 fn date_group(stamp: Timestamp) -> String {

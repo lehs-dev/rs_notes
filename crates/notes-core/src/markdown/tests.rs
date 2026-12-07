@@ -90,6 +90,37 @@ fn references_never_become_unverified_editable_ranges() {
 }
 
 #[test]
+fn exact_whitespace_references_have_atomic_checked_source_ranges() {
+    let source = "\\#&#32;Tiếng&#9;Việt&#32;";
+    let parsed = parse_fixture(source);
+    assert_eq!(parsed.source, source);
+    let projection = parsed
+        .projection
+        .expect("checked whitespace reference mapping");
+    assert_eq!(projection.visible_text, "# Tiếng\tViệt \n");
+    let mut whitespace = Vec::new();
+    for entry in &projection.mapping {
+        if let SourceRepresentation::Source(range) = entry.representation {
+            let raw = &source[range.start..range.end];
+            if raw == "&#32;" || raw == "&#9;" {
+                whitespace.push((
+                    &projection.visible_text[entry.visible.start..entry.visible.end],
+                    raw,
+                ));
+            }
+        }
+    }
+    assert_eq!(
+        whitespace,
+        vec![(" ", "&#32;"), ("\t", "&#9;"), (" ", "&#32;")]
+    );
+    // This is not a permissive general entity decoder or HTML fallback.
+    for source in ["x&#10;y", "x&amp;y", "x&#x20;y"] {
+        assert!(parse_fixture(source).projection.is_none());
+    }
+}
+
+#[test]
 fn gfm_and_inert_html_are_handled_by_shared_parser() {
     let source =
         "# Title\n\n~~strike~~ and https://example.test\n\n| A | B |\n| --- | --- |\n| x | y |\n";

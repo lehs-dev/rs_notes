@@ -120,22 +120,75 @@ root:
 bash scripts/test-native.sh
 ```
 
-The script creates private temporary XDG and filesystem-test directories,
-starts a separate D-Bus session and headless Weston compositor, and runs two
-explicitly ignored fixtures in separate processes. One exercises the native
-editor; the other exercises the application shell through GTK widgets and
-the real core worker: first launch, editing/autosave, history, Rich/Source
-switching, adaptive navigation, pin/move, search, trash and restore. GTK must
-initialize on one thread in each process, so combining these fixtures in one
-test-harness invocation is not equivalent. The script cleans its synthetic
-fixture on exit and prints the compositor log if a test fails.
+The script runs four explicitly ignored fixtures. Each gets its own process,
+private temporary XDG and filesystem-test directories, D-Bus session and
+headless Weston compositor. GTK must initialize on one thread in each process,
+so combining the fixtures in one test-harness invocation is not equivalent.
 
-The **Workspace build, lint and tests** CI job invokes this script after the
-ordinary workspace checks. Report its observed result for the exact run;
-adding the script or leaving the fixtures ignored in an ordinary test run
-does not establish that they passed. Headless Weston is supplementary
-native-widget coverage, not the reference GNOME/Wayland session. Its temporary
-storage does not establish reference ext4 durability or portal behavior.
+| Case | Test | Coverage |
+| --- | --- | --- |
+| `editor` | `editor::tests::native_buffer_projection_tags_selection_history_and_clipboard` | Native buffer projection, tags, Unicode selection/caret, history, anchors and clipboard providers |
+| `rich-input` | `window::tests::native_rich_typing_keeps_committed_text` | Actual `GtkTextView` insertion and deletion actions, ordinary spaces after Markdown punctuation, Vietnamese text and emoji, rapid consecutive actions, Enter/repeated Enter, undo/redo, autosave and reopened canonical note bytes |
+| `lifecycle` | `window::tests::native_shell_edit_search_move_trash_restore` | Application shell and real core worker: first launch, editing/autosave, history, Rich/Source switching, adaptive navigation, pin/move, search, trash and restore |
+| `visual` | `window::tests::native_visual_layout_evidence` | Populated light/dark layouts, optional library sidebar, compact editor/list and Source mode; real GTK render captures and toolbar-fit assertions |
+
+The Rich input fixture sends GTK action signals directly, including consecutive
+actions before an idle projection refresh. This exercises the native iterator
+and user-action path that a hand-built buffer edit can miss. It does not
+simulate an input method's preedit or prove Vietnamese IME acceptance. Core
+regressions separately check literal boundary whitespace, removing inline
+marks, exact undo/redo bytes, empty-paragraph caret positions and conservative
+Source fallback.
+
+The script cleans each synthetic data fixture and prints its compositor log
+on failure. It still attempts later cases after a failure and propagates the
+failure status. The screenshot output is retained separately.
+
+### Actual GTK screenshots
+
+Without `RS_NOTES_SCREENSHOT_DIR`, the script creates an output directory and
+prints its absolute path. To choose a location, supply an empty absolute
+directory; the script rejects a nonempty output directory:
+
+```sh
+export RS_NOTES_SCREENSHOT_DIR="$(mktemp -d /var/tmp/rs-notes-ui.XXXXXX)"
+bash scripts/test-native.sh
+```
+
+The captures use the application's actual GTK render tree and synthetic notes.
+Expected files after all capture paths complete are:
+
+| File | View |
+| --- | --- |
+| `01-wide-light.png` | Default list/editor layout in light appearance |
+| `02-library-light.png` | Library sidebar opened beside the list and editor |
+| `03-wide-dark.png` | Default list/editor layout in dark appearance |
+| `04-compact-editor-dark.png` | Compact editor with its navigation controls |
+| `05-compact-list-dark.png` | Compact note list after Back |
+| `06-source-dark.png` | Markdown Source mode in the wide layout |
+| `07-rich-typing.png` | Committed Rich input after rapid typing and repeated Enter |
+| `commit.txt` | Checkout revision recorded by the script |
+
+The **Workspace build, lint and tests** CI job invokes the script and retains
+available captures as `rs-notes-ui-<head-sha>` for 14 days, including after a
+failure. Check all four fixture outcomes and the expected images; a partial
+artifact is not a passing run. For pull-request runs, compare `commit.txt` with
+the tested temporary merge commit as well as the PR head in the artifact name.
+For local dirty worktrees, record the diff separately because `commit.txt`
+identifies HEAD, not uncommitted changes.
+
+Fresh CI execution, PNG generation and visual review for this UI refinement
+are pending. Inspect actual images for typography, spacing, clipping, focus
+visibility and translated labels before accepting the presentation. The
+fixture's layout assertions alone do not establish that the design is good.
+
+### Reference-host acceptance
+
+Report observed results for the exact candidate; adding a fixture or leaving
+it ignored in an ordinary test run does not establish a pass. Headless Weston
+provides supplementary native-widget coverage. The approved GNOME/Wayland
+session, reference ext4 durability and actual portal behavior require their
+own evidence.
 
 Run the explicit display fixture in a real GNOME/Wayland session, against the
 same candidate as the built application:

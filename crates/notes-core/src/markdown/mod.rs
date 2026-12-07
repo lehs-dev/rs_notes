@@ -23,7 +23,7 @@ use spans::LineIndex;
 // Resource limits are parser limits, not storage/body size limits.
 // A failure is explicit; the original source remains available.
 const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_NODES: usize = 100_000;
+pub(crate) const MAX_NODES: usize = 100_000;
 const MAX_DEPTH: usize = 128;
 const MAX_CANCEL_CHECKS: usize = 4096;
 const PREVIEW_GRAPHEMES: usize = 240;
@@ -189,8 +189,9 @@ fn derive(text: &str) -> DerivedText {
     }
 }
 
-// Comrak may decode ASCII punctuation escapes in a text span. Validate the
-// exact transformation rather than guessing a byte offset for decoded text.
+// Comrak may decode ASCII punctuation escapes and the editor's exact
+// whitespace references. Validate every transformation rather than guessing
+// an offset or accepting arbitrary HTML/entity interpretation.
 fn escaped_segments(raw: &str, visible: &str) -> Option<Vec<(ByteRange, ByteRange)>> {
     let mut decoded = String::with_capacity(raw.len());
     let mut chars = raw.char_indices().peekable();
@@ -198,7 +199,19 @@ fn escaped_segments(raw: &str, visible: &str) -> Option<Vec<(ByteRange, ByteRang
     let mut escaped = false;
     while let Some((start, ch)) = chars.next() {
         let visible_start = decoded.len();
-        let value = if ch == '\\'
+        let value = if ch == '&' && raw[start..].starts_with("&#32;") {
+            for _ in 0..4 {
+                chars.next()?;
+            }
+            escaped = true;
+            ' '
+        } else if ch == '&' && raw[start..].starts_with("&#9;") {
+            for _ in 0..3 {
+                chars.next()?;
+            }
+            escaped = true;
+            '\t'
+        } else if ch == '\\'
             && chars
                 .peek()
                 .is_some_and(|(_, ch)| ch.is_ascii_punctuation())

@@ -3,7 +3,7 @@
 //! This does not replace real Vietnamese IME, GNOME clipboard or Orca checks.
 
 use super::*;
-use std::{env, fs, os::unix::fs::DirBuilderExt, thread};
+use std::{env, fs, io::Write, os::unix::fs::DirBuilderExt, thread};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -162,7 +162,8 @@ fn append_native(shell: &Rc<RefCell<Shell>>, text: &str) {
 
 fn matching_buttons(root: &gtk::Widget, text: &str, found: &mut Vec<gtk::Button>) {
     if let Some(button) = root.downcast_ref::<gtk::Button>()
-        && button.label().as_deref() == Some(text)
+        && (button.label().as_deref() == Some(text)
+            || button.tooltip_text().as_deref() == Some(text))
     {
         found.push(button.clone());
     }
@@ -171,6 +172,99 @@ fn matching_buttons(root: &gtk::Widget, text: &str, found: &mut Vec<gtk::Button>
         child = widget.next_sibling();
         matching_buttons(&widget, text, found);
     }
+}
+
+fn wait_for_paint(window: &adw::ApplicationWindow) {
+    let frames = Rc::new(Cell::new(0));
+    let observed = frames.clone();
+    window.add_tick_callback(move |_, _| {
+        observed.set(observed.get() + 1);
+        if observed.get() >= 2 {
+            gtk::glib::ControlFlow::Break
+        } else {
+            gtk::glib::ControlFlow::Continue
+        }
+    });
+    window.queue_draw();
+    spin("render actual GTK frames", || frames.get() >= 2);
+}
+
+fn screenshot(shell: &Rc<RefCell<Shell>>, name: &str) {
+    let directory = PathBuf::from(
+        env::var_os("RS_NOTES_SCREENSHOT_DIR")
+            .expect("visual fixture requires an explicit screenshot directory"),
+    );
+    assert!(directory.is_absolute());
+    assert!(fs::symlink_metadata(&directory).unwrap().is_dir());
+    assert_eq!(directory.canonicalize().unwrap(), directory);
+    let window = shell.borrow().window.clone();
+    wait_for_paint(&window);
+    assert!(window.is_mapped());
+    let (width, height) = (window.width(), window.height());
+    assert!(width > 0 && height > 0);
+
+    // Snapshot the actual mapped GTK widget tree and render its GSK node.
+    // This is neither an illustration nor a recreated approximation of the UI.
+    let paintable = gtk::WidgetPaintable::new(Some(&window));
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
+    let node = snapshot.to_node().expect("mapped window has a render node");
+    let renderer = window.renderer().expect("native window has a renderer");
+    let viewport = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+    let texture = renderer.render_texture(&node, Some(&viewport));
+    assert_eq!((texture.width(), texture.height()), (width, height));
+    let path = directory.join(name);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("screenshots never overwrite existing output")
+        .write_all(texture.save_to_png_bytes().as_ref())
+        .unwrap();
+    eprintln!("Actual GTK screenshot: {name}, {width} × {height}");
+}
+
+fn assert_toolbar_fits(shell: &Rc<RefCell<Shell>>) {
+    fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+        if widget.widget_name() == name {
+            return Some(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            child = next.next_sibling();
+            if let Some(found) = named(&next, name) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    fn visit(widget: &gtk::Widget, window: &adw::ApplicationWindow) {
+        if widget.is_mapped() && (widget.is::<gtk::Button>() || widget.is::<gtk::MenuButton>()) {
+            let bounds = widget
+                .compute_bounds(window)
+                .expect("mapped toolbar action belongs to the window");
+            assert!(
+                bounds.x() >= -1.0
+                    && bounds.y() >= -1.0
+                    && bounds.x() + bounds.width() <= window.width() as f32 + 1.0
+                    && bounds.y() + bounds.height() <= window.height() as f32 + 1.0,
+                "toolbar action clipped outside the actual window: {:?}",
+                widget.tooltip_text()
+            );
+        }
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            child = next.next_sibling();
+            visit(&next, window);
+        }
+    }
+    let shell = shell.borrow();
+    // The history group is only one part of the toolbar. Include formatting,
+    // navigation and overflow controls in the clipping assertion as well.
+    let toolbar = named(shell.window.upcast_ref(), "editor-toolbar")
+        .expect("the actual editor toolbar is identified for visual verification");
+    assert!(toolbar.is_mapped());
+    visit(&toolbar, &shell.window);
 }
 
 fn click_label(root: &impl IsA<gtk::Widget>, text: &str) {
@@ -639,5 +733,446 @@ fn native_shell_edit_search_move_trash_restore() {
     ));
     eprintln!(
         "MVP-UI supplementary native Wayland edit/autosave/search/pin/move/trash/restore/shutdown smoke passed; real IME/GNOME/Orca gates remain separate"
+    );
+}
+
+#[test]
+#[ignore = "actual Wayland rendering, fresh XDG roots and screenshot output required"]
+fn native_visual_layout_evidence() {
+    let root = isolated_root();
+    adw::init().unwrap();
+    let context = gtk::glib::MainContext::default();
+    let _owner = context.acquire().unwrap();
+    gtk::Settings::default()
+        .unwrap()
+        .set_gtk_enable_animations(false);
+    crate::i18n::set_locale(Locale::Vietnamese);
+    let app = adw::Application::builder()
+        .application_id("io.github.lehs_dev.rs_notes.VisualTest")
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+
+    // Seed only deterministic synthetic content through the real core API.
+    // Startup then reads the same library on a fresh worker, as the app does.
+    let mut seed = ready_bridge();
+    let library = match request(
+        &mut seed,
+        RequestScope::App,
+        Command::OpenLibrary {
+            path: root.join("data/rs-notes/library"),
+            mode: OpenMode::CreateEmpty,
+        },
+    ) {
+        Reply::LibraryOpened(library, _) => library,
+        _ => panic!("expected the synthetic visual library"),
+    };
+    let scope = RequestScope::Library(library.epoch);
+    let mut folders = Vec::new();
+    for name in ["Công việc", "Cá nhân", "Ý tưởng"] {
+        let folder = match request(
+            &mut seed,
+            scope,
+            Command::CreateFolder {
+                parent: None,
+                name: name.into(),
+            },
+        ) {
+            Reply::FolderChanged(receipt) => receipt.value.id,
+            _ => panic!("expected a synthetic folder"),
+        };
+        folders.push(folder);
+    }
+    assert!(matches!(
+        request(
+            &mut seed,
+            scope,
+            Command::CreateFolder {
+                parent: Some(folders[0]),
+                name: "Kế hoạch quý mới".into(),
+            }
+        ),
+        Reply::FolderChanged(_)
+    ));
+    let main_body = "# Những ý tưởng cho tuần mới\n\nMột nơi yên tĩnh để ghi lại những điều quan trọng, sắp xếp suy nghĩ và bắt đầu viết.\n\n## Việc muốn hoàn thành\n\n- Dành một chút thời gian cho ý tưởng mới\n- Hoàn thiện bản phác thảo đầu tiên\n- Chia sẻ ghi chú với mọi người\n\n**Ghi nhớ:** không cần viết hoàn hảo ngay từ đầu. Cứ bắt đầu bằng một câu.\n";
+    let notes = [
+        (
+            folders[1],
+            "# Cuối tuần ở Đà Lạt\n\nTìm một quán cà phê yên tĩnh, đi bộ quanh hồ và mang theo một cuốn sách.\n",
+        ),
+        (
+            folders[2],
+            "# Những cuốn sách muốn đọc\n\nMột vài ý tưởng hay cho những buổi tối thư thả.\n",
+        ),
+        (
+            folders[0],
+            "# Ghi chú buổi họp\n\nThống nhất các việc ưu tiên và dành thêm thời gian cho trải nghiệm người dùng.\n",
+        ),
+        (folders[2], main_body),
+    ];
+    let mut main_note = None;
+    for (folder, initial_body) in notes {
+        match request(
+            &mut seed,
+            scope,
+            Command::CreateNote {
+                folder,
+                initial_body: initial_body.into(),
+            },
+        ) {
+            Reply::NoteChanged(receipt) => main_note = Some(receipt.value),
+            _ => panic!("expected a synthetic note"),
+        }
+    }
+    let main_note = main_note.unwrap();
+    let note_id = main_note.note.id;
+    assert!(matches!(
+        request(
+            &mut seed,
+            scope,
+            Command::SetPinned {
+                id: note_id,
+                expected: main_note.version,
+                pinned: true,
+            }
+        ),
+        Reply::NoteChanged(_)
+    ));
+    let settings = match request(
+        &mut seed,
+        RequestScope::App,
+        Command::PatchSettings(SettingsPatch {
+            editor_mode: Some(EditorMode::Rich),
+            locale: Some(Locale::Vietnamese),
+            theme: Some(Theme::Light),
+            ..Default::default()
+        }),
+    ) {
+        Reply::Settings(settings) => settings,
+        _ => panic!("expected visual preferences"),
+    };
+    assert!(matches!(
+        request(&mut seed, RequestScope::App, Command::Shutdown),
+        Reply::Stopped
+    ));
+    drop(seed);
+
+    let shell = present_shell(&app, ready_bridge(), settings);
+    wait_shell(&shell, "load visual fixture notes", |shell| {
+        shell.window.is_mapped()
+            && shell.browser.catalog.is_some()
+            && shell.latest_list.is_none()
+            && shell.transition_id.is_none()
+            && shell.rows.len() == 4
+    });
+    activate_note(&shell, note_id);
+    wait_shell(&shell, "open populated Rich document", |shell| {
+        settled(shell)
+            && shell.text.is_editable()
+            && shell.draft.as_ref().unwrap().mode() == EditorMode::Rich
+    });
+    assert_body(&shell, main_body);
+    let window = shell.borrow().window.clone();
+    window.set_default_size(1180, 760);
+    wait_shell(&shell, "wide visual layout", |shell| {
+        shell.window.width() >= 1100 && shell.browser.list_page.is_mapped()
+    });
+    screenshot(&shell, "01-wide-light.png");
+    assert_toolbar_fits(&shell);
+    assert!(
+        !shell.borrow().find_entry.is_mapped(),
+        "Find in note should be disclosed on request, not always consume writing space"
+    );
+    assert!(
+        !shell.borrow().browser.sidebar_list.is_mapped(),
+        "the default writing layout gives room to the list and document"
+    );
+
+    let sidebar = shell.borrow().browser.sidebar_toggle.clone();
+    sidebar.emit_clicked();
+    wait_shell(&shell, "show actual library pane", |shell| {
+        shell.browser.sidebar_list.is_mapped()
+    });
+    screenshot(&shell, "02-library-light.png");
+    assert_toolbar_fits(&shell);
+    sidebar.emit_clicked();
+    wait_shell(&shell, "return to two-pane writing", |shell| {
+        !shell.browser.sidebar_list.is_mapped()
+    });
+
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    screenshot(&shell, "03-wide-dark.png");
+    assert!(adw::StyleManager::default().is_dark());
+    assert_body(&shell, main_body);
+    window.set_default_size(620, 720);
+    wait_shell(&shell, "compact visual editor", |shell| {
+        shell.window.width() > 0
+            && shell.window.width() < 700
+            && shell.browser.editor_page.is_mapped()
+            && !shell.browser.list_page.is_mapped()
+    });
+    screenshot(&shell, "04-compact-editor-dark.png");
+    assert_toolbar_fits(&shell);
+    let back = shell.borrow().browser.back.clone();
+    back.emit_clicked();
+    wait_shell(&shell, "compact visual list", |shell| {
+        shell.browser.list_page.is_mapped() && !shell.browser.editor_page.is_mapped()
+    });
+    screenshot(&shell, "05-compact-list-dark.png");
+    assert_body(&shell, main_body);
+
+    activate_note(&shell, note_id);
+    window.set_default_size(1180, 760);
+    wait_shell(&shell, "restore visual editor", |shell| {
+        settled(shell) && shell.window.width() >= 1100 && shell.text.is_mapped()
+    });
+    let mode = shell.borrow().mode_button.clone();
+    mode.emit_clicked();
+    wait_shell(&shell, "visual source mode preserves Markdown", |shell| {
+        settled(shell) && shell.draft.as_ref().unwrap().mode() == EditorMode::Source
+    });
+    screenshot(&shell, "06-source-dark.png");
+    assert_toolbar_fits(&shell);
+    assert_body(&shell, main_body);
+    window.close();
+    wait_shell(&shell, "close visual fixture", |shell| {
+        !shell.window.is_visible()
+    });
+    eprintln!(
+        "Actual GTK visual evidence captured in Vietnamese, light/dark, wide/library/compact/Rich/Source views; real IME, Orca and portal acceptance remain separate"
+    );
+}
+
+#[test]
+#[ignore = "native Wayland display and fresh XDG roots required"]
+fn native_rich_typing_keeps_committed_text() {
+    let root = isolated_root();
+    adw::init().unwrap();
+    let context = gtk::glib::MainContext::default();
+    let _owner = context.acquire().unwrap();
+    crate::i18n::set_locale(Locale::English);
+    let app = adw::Application::builder()
+        .application_id("io.github.lehs_dev.rs_notes.RichInputTest")
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    let mut bridge = ready_bridge();
+    let settings = match request(&mut bridge, RequestScope::App, Command::GetSettings) {
+        Reply::Settings(settings) => settings,
+        _ => panic!("expected default preferences"),
+    };
+    assert_eq!(settings.editor_mode, EditorMode::Rich);
+    let shell = present_shell(&app, bridge, settings);
+    wait_shell(&shell, "bootstrap default Rich input fixture", |shell| {
+        shell.window.is_mapped()
+            && shell.browser.catalog.is_some()
+            && shell.latest_list.is_none()
+            && shell.transition_id.is_none()
+    });
+    let create = shell.borrow().new_note.clone();
+    create.emit_clicked();
+    wait_shell(&shell, "create a default Rich note", |shell| {
+        settled(shell)
+            && shell.text.is_editable()
+            && shell.draft.as_ref().unwrap().mode() == EditorMode::Rich
+    });
+    let note_id = shell.borrow().draft.as_ref().unwrap().note();
+    let text_view = shell.borrow().text.clone();
+    let typed = "# Tiếng Việt 😀";
+    let mut expected = String::new();
+    for character in typed.chars() {
+        // Use GtkTextView's actual action. GTK creates its insertion iterator
+        // before begin-user-action on this path; a hand-built begin/insert/end
+        // sequence would miss invalidation by a pending projection refresh.
+        text_view.emit_insert_at_cursor(&character.to_string());
+        expected.push(character);
+        wait_shell(&shell, "render a committed Rich character", |shell| {
+            !shell.render_pending && shell.native_action == 0
+        });
+        assert_rich_caret(&shell, &expected);
+    }
+    wait_shell(&shell, "autosave individual Rich keystrokes", settled);
+    let before_history = shell.borrow().draft.as_ref().unwrap().body();
+    let actions = shell.borrow().editor_actions.clone();
+    click_label(&actions, &tr("Undo"));
+    wait_shell(&shell, "undo committed Rich input", settled);
+    assert_ne!(
+        shell.borrow().draft.as_ref().unwrap().body(),
+        before_history
+    );
+    click_label(&actions, &tr("Redo"));
+    wait_shell(&shell, "redo committed Rich input", settled);
+    assert_body(&shell, &before_history);
+    assert_rich_caret(&shell, typed);
+
+    // Native actions can arrive before an idle projection refresh. Do not
+    // pre-check Shell::can_edit or create/repair GTK iterators in the fixture.
+    // Exercise the same C action handler that owns insertion and user actions.
+    for character in " abc".chars() {
+        text_view.emit_insert_at_cursor(&character.to_string());
+    }
+    wait_shell(&shell, "autosave fast consecutive Rich actions", settled);
+    let complete = format!("{typed} abc");
+    assert_rich_caret(&shell, &complete);
+
+    // GTK's deletion actions also obtain iterators before their buffer user
+    // actions. Verify insertion followed immediately by both deletion paths.
+    text_view.emit_insert_at_cursor("X");
+    text_view.emit_backspace();
+    text_view.emit_insert_at_cursor("YZ");
+    text_view.emit_delete_from_cursor(gtk::DeleteType::Chars, -1);
+    text_view.emit_backspace();
+    wait_shell(
+        &shell,
+        "autosave consecutive insertion and deletion actions",
+        settled,
+    );
+    assert_rich_caret(&shell, &complete);
+
+    // Enter must leave the caret in the new paragraph, including when the next
+    // committed text arrives before an idle render. Repeat Enter to retain an
+    // intentionally empty paragraph rather than joining the previous text.
+    text_view.emit_insert_at_cursor("\n");
+    text_view.emit_insert_at_cursor("Dòng thứ hai");
+    wait_shell(&shell, "autosave text after Enter", settled);
+    let two_paragraphs = format!("{complete}\nDòng thứ hai");
+    assert_rich_caret(&shell, &two_paragraphs);
+    text_view.emit_insert_at_cursor("\n");
+    text_view.emit_insert_at_cursor("\n");
+    text_view.emit_insert_at_cursor("Dòng thứ tư");
+    wait_shell(&shell, "autosave text after repeated Enter", settled);
+    let paragraphs = format!("{two_paragraphs}\n\nDòng thứ tư");
+    assert_rich_caret(&shell, &paragraphs);
+    let canonical = shell.borrow().draft.as_ref().unwrap().body();
+    click_label(&actions, &tr("Undo"));
+    wait_shell(&shell, "undo text following repeated Enter", settled);
+    assert_ne!(shell.borrow().draft.as_ref().unwrap().body(), canonical);
+    click_label(&actions, &tr("Redo"));
+    wait_shell(&shell, "redo text following repeated Enter", settled);
+    assert_body(&shell, &canonical);
+    assert_rich_caret(&shell, &paragraphs);
+
+    // GTK's IM commit replaces selections longer than one character using
+    // two outer user-action groups, with no idle between deletion and insert.
+    // Observe the real IMContext through public controller APIs when the
+    // compositor supplies the pointer timestamp that GTK's handler requires.
+    let controllers = text_view.observe_controllers();
+    let contexts = (0..controllers.n_items())
+        .filter_map(|index| controllers.item(index))
+        .filter_map(|controller| controller.downcast::<gtk::EventControllerKey>().ok())
+        .filter_map(|controller| controller.im_context())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        contexts.len(),
+        1,
+        "editable TextView has its native IMContext"
+    );
+    let prefix = format!("{two_paragraphs}\n\n");
+    let replacement = "Một đoạn mới 😀";
+    let buffer = text_view.buffer();
+    buffer.select_range(
+        &buffer.iter_at_offset(i32::try_from(paragraphs.chars().count()).unwrap()),
+        &buffer.iter_at_offset(i32::try_from(prefix.chars().count()).unwrap()),
+    );
+    assert!(buffer.has_selection());
+    let groups = Rc::new(RefCell::new(Vec::new()));
+    let observed = groups.clone();
+    let begin = buffer.connect_begin_user_action(move |_| observed.borrow_mut().push("begin"));
+    let observed = groups.clone();
+    let end = buffer.connect_end_user_action(move |_| observed.borrow_mut().push("end"));
+    let has_pointer = text_view
+        .display()
+        .default_seat()
+        .and_then(|seat| seat.pointer())
+        .is_some();
+    if has_pointer {
+        contexts[0].emit_by_name::<()>("commit", &[&replacement]);
+        eprintln!(
+            "Selection replacement exercised the actual GtkTextView IMContext commit handler"
+        );
+    } else {
+        // A headless compositor may have no input seat. Mirror the documented
+        // GTK commit grouping with genuine interactive buffer operations; do
+        // not claim this fallback exercises an IMContext or composition engine.
+        buffer.begin_user_action();
+        assert!(buffer.delete_selection(true, true));
+        buffer.end_user_action();
+        buffer.begin_user_action();
+        assert!(buffer.insert_interactive_at_cursor(replacement, true));
+        buffer.end_user_action();
+        eprintln!(
+            "No compositor pointer: selection replacement exercised explicit native split user-action groups, not an IMContext"
+        );
+    }
+    buffer.disconnect(begin);
+    buffer.disconnect(end);
+    assert_eq!(&*groups.borrow(), &["begin", "end", "begin", "end"]);
+    wait_shell(
+        &shell,
+        "autosave split-group selection replacement",
+        settled,
+    );
+    assert_rich_caret(&shell, &format!("{prefix}{replacement}"));
+    let canonical = shell.borrow().draft.as_ref().unwrap().body();
+    if env::var_os("RS_NOTES_SCREENSHOT_DIR").is_some() {
+        screenshot(&shell, "07-rich-typing.png");
+    }
+    let window = shell.borrow().window.clone();
+    window.close();
+    wait_shell(&shell, "close the Rich input fixture", |shell| {
+        !shell.window.is_visible()
+    });
+    let mut reopened = ready_bridge();
+    let epoch = match request(
+        &mut reopened,
+        RequestScope::App,
+        Command::OpenLibrary {
+            path: root.join("data/rs-notes/library"),
+            mode: OpenMode::Existing,
+        },
+    ) {
+        Reply::LibraryOpened(library, _) => library.epoch,
+        _ => panic!("expected reopened Rich input library"),
+    };
+    match request(
+        &mut reopened,
+        RequestScope::Library(epoch),
+        Command::GetNote {
+            id: note_id,
+            location: NoteLocationKind::Active,
+        },
+    ) {
+        Reply::Note(note) => assert_eq!(note.note.body, canonical),
+        _ => panic!("expected durable Rich input note"),
+    }
+    assert!(matches!(
+        request(&mut reopened, RequestScope::App, Command::Shutdown),
+        Reply::Stopped
+    ));
+    eprintln!(
+        "Default Rich actual TextView insertion/deletion actions, per-character/burst Unicode, Enter/repeated Enter, split-group selection replacement, caret placement, autosave, undo/redo and exact close/reopen bytes passed; this is committed input, not an IME preedit simulation"
+    );
+}
+
+fn assert_rich_caret(shell: &Rc<RefCell<Shell>>, authored: &str) {
+    let shell = shell.borrow();
+    assert!(shell.rejected_input.is_none());
+    assert!(shell.text.is_editable());
+    let snapshot = shell.draft.as_ref().unwrap().editor_snapshot();
+    assert_eq!(snapshot.mode, EditorMode::Rich);
+    // The parser adds one generated terminal paragraph delimiter. It is part
+    // of the projection, while the insertion caret stays before that delimiter.
+    let projected = format!("{authored}\n");
+    assert_eq!(crate::editor::visible(&snapshot), projected);
+    assert_eq!(snapshot.selection.anchor, authored.len());
+    assert_eq!(snapshot.selection.focus, authored.len());
+    let buffer = shell.text.buffer();
+    assert_eq!(
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), true),
+        projected
+    );
+    assert_eq!(
+        buffer.cursor_position(),
+        i32::try_from(authored.chars().count()).unwrap()
     );
 }

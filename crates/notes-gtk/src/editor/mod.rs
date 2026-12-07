@@ -445,6 +445,83 @@ mod tests {
             ("đ😀".into(), false)
         );
 
+        // Rich typing at a paragraph boundary must keep spaces and Unicode
+        // in both the canonical editor and the actual GTK caret projection.
+        let mut typing = EditorSession::open(String::new(), EditorMode::Rich)
+            .ok()
+            .unwrap();
+        let mut typed = String::new();
+        for ch in "# Tiếng Việt 😀 ".chars() {
+            let snapshot = typing.snapshot();
+            let receipt = typing
+                .apply(EditRequest {
+                    expected_generation: snapshot.generation,
+                    expected_projection: snapshot.projection.as_ref().map(|p| p.generation),
+                    selection: snapshot.selection,
+                    operation: EditOperation::InsertText {
+                        text: ch.to_string(),
+                    },
+                })
+                .ok()
+                .unwrap();
+            typed.push(ch);
+            assert!(render(&buffer, &receipt.snapshot));
+            assert_eq!(
+                buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                    .as_str(),
+                format!("{typed}\n")
+            );
+            assert_eq!(buffer.cursor_position(), typed.chars().count() as i32);
+        }
+        let typed_body = typing.snapshot().body;
+        assert!(render(&buffer, &typing.undo().ok().unwrap().snapshot));
+        assert!(render(&buffer, &typing.redo().ok().unwrap().snapshot));
+        assert_eq!(typing.snapshot().body, typed_body);
+
+        // Enter must leave a real authoring caret in each new paragraph,
+        // including consecutive blank paragraphs omitted from Markdown ASTs.
+        for count in 1..=2 {
+            let snapshot = typing.snapshot();
+            let receipt = typing
+                .apply(EditRequest {
+                    expected_generation: snapshot.generation,
+                    expected_projection: snapshot.projection.as_ref().map(|p| p.generation),
+                    selection: snapshot.selection,
+                    operation: EditOperation::SplitBlock,
+                })
+                .ok()
+                .unwrap();
+            assert!(render(&buffer, &receipt.snapshot));
+            assert_eq!(
+                buffer.cursor_position(),
+                typed.chars().count() as i32 + count
+            );
+        }
+        let snapshot = typing.snapshot();
+        let receipt = typing
+            .apply(EditRequest {
+                expected_generation: snapshot.generation,
+                expected_projection: snapshot.projection.as_ref().map(|p| p.generation),
+                selection: snapshot.selection,
+                operation: EditOperation::InsertText {
+                    text: "dòng mới".into(),
+                },
+            })
+            .ok()
+            .unwrap();
+        assert!(render(&buffer, &receipt.snapshot));
+        assert_eq!(
+            buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                .as_str(),
+            format!("{typed}\n\ndòng mới\n")
+        );
+        assert_eq!(
+            buffer.cursor_position(),
+            (typed.chars().count() + "\n\ndòng mới".chars().count()) as i32
+        );
+
         // Preliminary native timings only: report, do not assert a release
         // performance threshold from a synthetic unpresented TextView.
         let long_body = "alpha beta Tiếng Việt 😀 gamma delta. ".repeat(2500);

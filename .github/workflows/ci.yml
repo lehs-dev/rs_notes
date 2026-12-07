@@ -100,7 +100,17 @@ jobs:
           cargo build --workspace --locked
           cargo test --workspace --locked
       - name: Native Wayland editor and app smoke tests
+        env:
+          RS_NOTES_SCREENSHOT_DIR: ${{ runner.temp }}/rs-notes-ui
         run: bash scripts/test-native.sh
+      - name: Keep actual GTK visual evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: rs-notes-ui-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/rs-notes-ui/
+          if-no-files-found: warn
+          retention-days: 14
 
   candidate-msrv:
     name: Candidate MSRV

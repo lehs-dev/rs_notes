@@ -4,7 +4,6 @@ use super::patch::{Patch, verify};
 use super::*;
 use crate::api::{DraftGeneration, ErrorCode, ProjectionGeneration};
 use crate::domain::validate_body;
-use crate::markdown;
 use std::collections::VecDeque;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -216,9 +215,7 @@ impl EditorSession {
     }
 
     fn parse(body: &str, generation: ProjectionGeneration) -> Option<DocumentProjection> {
-        markdown::parse(body, generation)
-            .ok()
-            .and_then(|parsed| parsed.projection)
+        super::paragraphs::parse(body, generation)
     }
 
     pub fn set_mode(&mut self, mode: EditorMode) -> Result<ModeReceipt, EditorError> {
@@ -527,10 +524,12 @@ impl EditorSession {
                 Some(self.body.clone())
             } else {
                 super::mapping::markdown_copy(&self.body, projection, range).filter(|candidate| {
-                    markdown::parse(candidate, ProjectionGeneration::new(0)).is_ok_and(|parsed| {
-                        parsed.derived.visible_text.trim_end_matches('\n')
-                            == plain.trim_end_matches('\n')
-                    })
+                    crate::markdown::parse(candidate, ProjectionGeneration::new(0)).is_ok_and(
+                        |parsed| {
+                            parsed.derived.visible_text.trim_end_matches('\n')
+                                == plain.trim_end_matches('\n')
+                        },
+                    )
                 })
             }
         } else {

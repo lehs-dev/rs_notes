@@ -784,3 +784,96 @@ msgstr "ghi chú"
 
 msgid "notes"
 msgstr "ghi chú"
+
+msgid "Choose a note, or start a new one."
+msgstr "Chọn ghi chú trong danh sách hoặc tạo ghi chú mới."
+
+msgid "Close search"
+msgstr "Đóng tìm kiếm"
+
+msgid "Copy and continue"
+msgstr "Sao chép và tiếp tục"
+
+msgid "Editor unavailable — note retained"
+msgstr "Chưa thể soạn thảo — ghi chú vẫn được giữ nguyên"
+
+msgid "Finish or review the current edit before continuing."
+msgstr "Hoàn tất hoặc xem lại nội dung đang nhập trước khi tiếp tục."
+
+msgid "Folders"
+msgstr "Thư mục"
+
+msgid "Format text"
+msgstr "Định dạng văn bản"
+
+msgid "Hide library (F9)"
+msgstr "Ẩn thư viện (F9)"
+
+msgid "Keep text"
+msgstr "Giữ nội dung"
+
+msgid "Last message"
+msgstr "Thông báo gần nhất"
+
+msgid "Markdown"
+msgstr "Markdown"
+
+msgid "Note actions"
+msgstr "Tác vụ ghi chú"
+
+msgid "Paragraph style"
+msgstr "Kiểu đoạn"
+
+msgid "Remove formatting"
+msgstr "Bỏ định dạng"
+
+msgid "Review text"
+msgstr "Xem nội dung"
+
+msgid "Review your text"
+msgstr "Xem lại nội dung"
+
+msgid "Search results"
+msgstr "Kết quả tìm kiếm"
+
+msgid "Select a note"
+msgstr "Chọn một ghi chú"
+
+msgid "Some text is waiting for review."
+msgstr "Có nội dung đang chờ bạn xem lại."
+
+msgid "Some text needs your review. Your note is kept."
+msgstr "Có nội dung cần xem lại. Ghi chú vẫn được giữ nguyên."
+
+msgid "Text copied. You can continue editing."
+msgstr "Đã sao chép. Bạn có thể tiếp tục viết."
+
+msgid "Text style"
+msgstr "Kiểu chữ"
+
+msgid "Text waiting for review"
+msgstr "Có nội dung cần xem lại"
+
+msgid "The link could not be added. Review the text we kept."
+msgstr "Chưa thể thêm liên kết. Hãy xem lại nội dung đã được giữ lại."
+
+msgid "The note changed before the paste finished. Your pasted text is kept for review."
+msgstr "Ghi chú đã thay đổi trước khi dán xong. Nội dung được giữ lại để bạn xem lại."
+
+msgid "The retained text changed. Review it again before continuing."
+msgstr "Nội dung được giữ lại đã thay đổi. Hãy xem lại trước khi tiếp tục."
+
+msgid "This edit could not be applied. Review the text we kept."
+msgstr "Chưa thể áp dụng thay đổi này. Hãy xem lại nội dung đã được giữ lại."
+
+msgid "This paste could not be applied. Review the text we kept."
+msgstr "Chưa thể dán vào ghi chú. Hãy xem lại nội dung đã được giữ lại."
+
+msgid "This text could not be added to the note. It is kept here until you copy it and choose to continue."
+msgstr "Nội dung này chưa được thêm vào ghi chú. Ứng dụng giữ lại cho đến khi bạn sao chép và chọn tiếp tục."
+
+msgid "{count} note"
+msgstr "{count} ghi chú"
+
+msgid "{count} notes"
+msgstr "{count} ghi chú"

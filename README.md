@@ -28,8 +28,9 @@ for the exact upstream baseline, available features and outstanding checks.
   unsaved text when an operation fails.
 - Uses stable note identities, checked revisions, atomic file publication and
   journal recovery. The search index can be rebuilt from the Markdown library.
-- Adapts the library, list and editor panes to the window width and provides
-  focus mode without replacing the open draft.
+- Opens with a note list and spacious editor, with the folder library available
+  through its sidebar toggle or F9. Compact navigation and focus mode preserve
+  the open draft.
 - Supports the default XDG library or a user-selected directory, appearance
   and editor-mode preferences, and English/Vietnamese UI. Flatpak uses the
   file chooser portal.
@@ -71,6 +72,25 @@ note returns to **Notes**. Folder hierarchy itself is not restored.
 Change theme, default editor mode and interface language in **Preferences**.
 Restart the application after changing language so every label is updated.
 Your note content is not translated.
+
+### Writing layout
+
+The default layout shows the note list beside the document. Open **Library**
+with the sidebar button or **F9** when choosing a folder; on a wide window it
+sits beside the list, and at smaller widths it opens as a drawer. Below the
+compact breakpoint, **Back** moves between the list and editor.
+
+The list header groups the collection title, count, new-note, search and sort
+actions. **Ctrl+K** reveals global search; an active query stays visible and
+**Escape** clears it and returns to the collection. **Ctrl+F** reveals Find in
+Note, and **Escape** closes it and returns to the editor. Both search controls
+stay out of the writing area until requested. Formatting and less frequent
+note actions are grouped in native menus, with a compact editor toolbar and
+accessible labels. **Ctrl+Shift+F** enters or leaves focus mode.
+
+This refinement follows the requested quieter interface. Its current native
+screenshots and visual review are still pending; the layout is part of the
+development preview, not a completed design acceptance claim.
 
 To test without touching existing notes or settings, launch a separate process
 with disposable XDG directories as shown in the
@@ -122,9 +142,15 @@ native editor and app smoke fixtures from the repository root:
 bash scripts/test-native.sh
 ```
 
-This starts an isolated headless Wayland compositor and uses disposable
-synthetic data. See the [native verification guide](docs/DEVELOPMENT.md#native-editor-verification)
-for its coverage and the remaining GNOME acceptance checks.
+This runs four isolated native fixtures with disposable synthetic data:
+editor buffers and clipboard, real Rich input actions, application lifecycle,
+and visual layout. The script retains PNG captures of actual GTK widgets and
+the checkout commit. CI is configured to upload them as
+`rs-notes-ui-<head-sha>`; artifacts can also be retained after a failing fixture,
+so check the run result as well as the images. New-interface CI and screenshot
+results are pending. See the
+[native verification guide](docs/DEVELOPMENT.md#native-editor-verification)
+for capture filenames, execution details and remaining GNOME acceptance checks.
 
 ## Flatpak
 

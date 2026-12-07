@@ -5,32 +5,60 @@
 set -euo pipefail
 
 if [[ ${1:-} != --session ]]; then
-    fixture=$(mktemp -d "${TMPDIR:-/tmp}/rs-notes-native.XXXXXX")
+    if [[ -z ${RS_NOTES_SCREENSHOT_DIR:-} ]]; then
+        RS_NOTES_SCREENSHOT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/rs-notes-ui.XXXXXX")
+    fi
+    export RS_NOTES_SCREENSHOT_DIR
+    test "${RS_NOTES_SCREENSHOT_DIR:0:1}" = /
+    mkdir -p -- "$RS_NOTES_SCREENSHOT_DIR"
+    test ! -L "$RS_NOTES_SCREENSHOT_DIR"
+    shopt -s nullglob dotglob
+    existing_images=("$RS_NOTES_SCREENSHOT_DIR"/*)
+    shopt -u nullglob dotglob
+    if (( ${#existing_images[@]} != 0 )); then
+        printf 'Screenshot output must be an empty directory.\n' >&2
+        exit 2
+    fi
+    git rev-parse HEAD > "$RS_NOTES_SCREENSHOT_DIR/commit.txt"
     cleanup_fixture() {
-        if [[ -f "$fixture/.rs-notes-native-fixture" ]]; then
+        if [[ -n ${fixture:-} && -f "$fixture/.rs-notes-native-fixture" ]]; then
             rm -rf -- "$fixture"
         fi
     }
     trap cleanup_fixture EXIT
-    printf '%s\n' 'RS Notes disposable native smoke fixture' > "$fixture/.rs-notes-native-fixture"
-    for directory in runtime config state data cache tmp fs; do
-        install -d -m 700 "$fixture/$directory"
+    result=0
+    # Every GTK test has its own process, data and compositor. Keep rendering
+    # evidence even when an earlier case fails, and propagate every failure.
+    for native_case in editor rich-input lifecycle visual; do
+        fixture=$(mktemp -d "${TMPDIR:-/tmp}/rs-notes-native.XXXXXX")
+        printf '%s\n' 'RS Notes disposable native smoke fixture' > "$fixture/.rs-notes-native-fixture"
+        for directory in runtime config state data cache tmp fs; do
+            install -d -m 700 "$fixture/$directory"
+        done
+        export RS_NOTES_NATIVE_TEST_ROOT="$fixture"
+        export XDG_RUNTIME_DIR="$fixture/runtime"
+        export XDG_CONFIG_HOME="$fixture/config"
+        export XDG_STATE_HOME="$fixture/state"
+        export XDG_DATA_HOME="$fixture/data"
+        export XDG_CACHE_HOME="$fixture/cache"
+        export RS_NOTES_FS_TEST_ROOT="$fixture/fs"
+        if dbus-run-session -- bash "${BASH_SOURCE[0]}" --session "$fixture" "$native_case"; then
+            printf 'Native %s: passed\n' "$native_case"
+        else
+            result=$?
+            printf 'Native %s: failed (exit %s)\n' "$native_case" "$result" >&2
+        fi
+        cleanup_fixture
     done
-    export RS_NOTES_NATIVE_TEST_ROOT="$fixture"
-    export XDG_RUNTIME_DIR="$fixture/runtime"
-    export XDG_CONFIG_HOME="$fixture/config"
-    export XDG_STATE_HOME="$fixture/state"
-    export XDG_DATA_HOME="$fixture/data"
-    export XDG_CACHE_HOME="$fixture/cache"
-    export TMPDIR="$fixture/tmp"
-    export RS_NOTES_FS_TEST_ROOT="$fixture/fs"
-    dbus-run-session -- bash "${BASH_SOURCE[0]}" --session "$fixture"
-    exit
+    printf 'Actual GTK screenshots: %s\n' "$RS_NOTES_SCREENSHOT_DIR"
+    exit "$result"
 fi
 
 fixture=${2:?missing fixture directory}
+native_case=${3:?missing native case}
 test "${RS_NOTES_NATIVE_TEST_ROOT:-}" = "$fixture"
 test -f "$fixture/.rs-notes-native-fixture"
+export TMPDIR="$fixture/tmp"
 export GDK_BACKEND=wayland
 export GSK_RENDERER=cairo
 export WAYLAND_DISPLAY=rs-notes-smoke
@@ -58,11 +86,23 @@ for _ in {1..100}; do
 done
 test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
 
-# Separate processes are required: GTK initialization is thread-affine even
-# when Rust's test harness is told to execute tests sequentially.
-cargo test -p notes-gtk --locked \
-    editor::tests::native_buffer_projection_tags_selection_history_and_clipboard \
-    -- --exact --ignored --nocapture --test-threads=1
-cargo test -p notes-gtk --locked \
-    window::tests::native_shell_edit_search_move_trash_restore \
+case "$native_case" in
+    editor)
+        native_test=editor::tests::native_buffer_projection_tags_selection_history_and_clipboard
+        ;;
+    lifecycle)
+        native_test=window::tests::native_shell_edit_search_move_trash_restore
+        ;;
+    rich-input)
+        native_test=window::tests::native_rich_typing_keeps_committed_text
+        ;;
+    visual)
+        native_test=window::tests::native_visual_layout_evidence
+        ;;
+    *)
+        printf 'Unknown native case: %s\n' "$native_case" >&2
+        exit 2
+        ;;
+esac
+cargo test -p notes-gtk --locked "$native_test" \
     -- --exact --ignored --nocapture --test-threads=1

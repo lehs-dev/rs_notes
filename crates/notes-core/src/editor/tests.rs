@@ -41,6 +41,271 @@ fn rich(body: &str) -> EditorSession {
 }
 
 #[test]
+fn rich_typing_accepts_ordinary_words_after_literal_markdown_delimiters() {
+    for text in [
+        "# Tiếng Việt 😀",
+        "hello world",
+        "**plain words**",
+        "  leading",
+        "space ",
+        "\t tab",
+    ] {
+        let mut session = rich("");
+        let mut typed = String::new();
+        for ch in text.chars() {
+            let snapshot = session.snapshot();
+            let result = apply(
+                &mut session,
+                snapshot.selection.anchor,
+                snapshot.selection.focus,
+                EditOperation::InsertText {
+                    text: ch.to_string(),
+                },
+            );
+            let receipt = result.unwrap_or_else(|error| {
+                panic!(
+                    "typing {ch:?} after {typed:?} in {:?} failed: {:?}",
+                    snapshot.body, error.code
+                )
+            });
+            typed.push(ch);
+            assert_eq!(receipt.snapshot.mode, EditorMode::Rich);
+            assert_eq!(
+                receipt
+                    .snapshot
+                    .projection
+                    .unwrap()
+                    .visible_text
+                    .trim_end_matches('\n'),
+                typed
+            );
+        }
+    }
+}
+
+#[test]
+fn rich_boundary_whitespace_preserves_marks_and_history() {
+    for mark in [Mark::Bold, Mark::Italic, Mark::Strike, Mark::Code] {
+        let mut session = rich("");
+        ok(apply(
+            &mut session,
+            0,
+            0,
+            EditOperation::SetInlineMark {
+                mark,
+                enabled: true,
+            },
+        ));
+        let mut typed = String::new();
+        let mut bodies = Vec::new();
+        for ch in "Tiếng Việt ".chars() {
+            let snapshot = session.snapshot();
+            bodies.push(snapshot.body);
+            let receipt = ok(apply(
+                &mut session,
+                snapshot.selection.anchor,
+                snapshot.selection.focus,
+                EditOperation::InsertText {
+                    text: ch.to_string(),
+                },
+            ));
+            typed.push(ch);
+            assert_eq!(
+                receipt
+                    .snapshot
+                    .projection
+                    .unwrap()
+                    .visible_text
+                    .trim_end_matches('\n'),
+                typed
+            );
+            assert!(receipt.snapshot.typing_marks.contains(&mark));
+        }
+        let final_body = session.snapshot().body;
+        for body in bodies.iter().rev() {
+            assert_eq!(ok(session.undo()).snapshot.body, *body);
+        }
+        for _ in &bodies {
+            ok(session.redo());
+        }
+        assert_eq!(session.snapshot().body, final_body);
+        ok(session.set_mode(EditorMode::Source));
+        assert_eq!(session.snapshot().body, final_body);
+        ok(session.set_mode(EditorMode::Rich));
+        assert_eq!(
+            session.snapshot().projection.unwrap().visible_text,
+            "Tiếng Việt \n"
+        );
+    }
+}
+
+#[test]
+fn removing_marks_preserves_visible_boundary_whitespace() {
+    for mark in [Mark::Bold, Mark::Italic, Mark::Strike, Mark::Code] {
+        for text in ["Hello ", " Hello", " "] {
+            let mut session = rich("");
+            ok(apply(
+                &mut session,
+                0,
+                0,
+                EditOperation::SetInlineMark {
+                    mark,
+                    enabled: true,
+                },
+            ));
+            ok(apply(
+                &mut session,
+                0,
+                0,
+                EditOperation::InsertText { text: text.into() },
+            ));
+            let marked = session.snapshot().body;
+            let result = apply(
+                &mut session,
+                0,
+                text.len(),
+                EditOperation::SetInlineMark {
+                    mark,
+                    enabled: false,
+                },
+            );
+            let receipt = result.unwrap_or_else(|error| {
+                panic!("removing {mark:?} from {marked:?} failed: {:?}", error.code)
+            });
+            assert_eq!(
+                receipt.snapshot.projection.unwrap().visible_text,
+                format!("{text}\n")
+            );
+            let plain = receipt.snapshot.body;
+            assert_eq!(ok(session.undo()).snapshot.body, marked);
+            assert_eq!(ok(session.redo()).snapshot.body, plain);
+        }
+    }
+}
+
+#[test]
+fn rich_enter_at_end_keeps_next_character_in_new_paragraph() {
+    for original in ["hello", "hello\n", "hello\r\n", ""] {
+        let mut session = rich(original);
+        let at = original.trim_end_matches(['\r', '\n']).len();
+        let receipt = ok(apply(&mut session, at, at, EditOperation::SplitBlock));
+        assert_eq!(receipt.snapshot.selection.focus, at + 1);
+        let caret = receipt.snapshot.selection.focus;
+        let split_body = receipt.snapshot.body;
+        let merged = ok(apply(
+            &mut session,
+            caret,
+            caret,
+            EditOperation::MergeBackward,
+        ));
+        assert_eq!(merged.snapshot.body, original);
+        assert_eq!(ok(session.undo()).snapshot.body, split_body);
+        let receipt = ok(apply(
+            &mut session,
+            caret,
+            caret,
+            EditOperation::InsertText {
+                text: "world".into(),
+            },
+        ));
+        assert_eq!(
+            receipt.snapshot.body,
+            format!("{}\n\nworld{}", &original[..at], &original[at..])
+        );
+        assert_eq!(
+            ok(session.undo()).snapshot.body,
+            format!("{}\n\n{}", &original[..at], &original[at..])
+        );
+        assert_eq!(ok(session.undo()).snapshot.body, original);
+    }
+}
+
+#[test]
+fn rich_repeated_enter_keeps_empty_paragraph_carets_and_source() {
+    for original in ["hello", ""] {
+        let mut session = rich(original);
+        let mut caret = original.len();
+        for count in 1..=3 {
+            let receipt = ok(apply(&mut session, caret, caret, EditOperation::SplitBlock));
+            caret = receipt.snapshot.selection.focus;
+            assert_eq!(
+                receipt.snapshot.body,
+                format!("{original}{}", "\n\n".repeat(count))
+            );
+            assert_eq!(caret, original.len() + count);
+        }
+        let receipt = ok(apply(
+            &mut session,
+            caret,
+            caret,
+            EditOperation::InsertText {
+                text: "next".into(),
+            },
+        ));
+        assert_eq!(receipt.snapshot.body, format!("{original}\n\n\n\n\n\nnext"));
+        assert_eq!(
+            receipt.snapshot.projection.unwrap().visible_text,
+            format!("{original}\n\n\nnext\n")
+        );
+    }
+}
+
+#[test]
+fn rich_empty_paragraphs_keep_typing_mark_validation_consistent() {
+    let original = "top\r\n\r\n\r\n\r\n**word**";
+    let mut session = rich(original);
+    let snapshot = session.snapshot();
+    let at = snapshot
+        .projection
+        .unwrap()
+        .visible_text
+        .find("word")
+        .unwrap()
+        + 4;
+    ok(apply(
+        &mut session,
+        at,
+        at,
+        EditOperation::SetInlineMark {
+            mark: Mark::Bold,
+            enabled: false,
+        },
+    ));
+    let receipt = ok(apply(
+        &mut session,
+        at,
+        at,
+        EditOperation::InsertText {
+            text: " plain ".into(),
+        },
+    ));
+    assert_eq!(
+        receipt.snapshot.projection.unwrap().visible_text,
+        "top\n\nword plain \n"
+    );
+    assert!(
+        receipt
+            .snapshot
+            .body
+            .starts_with("top\r\n\r\n\r\n\r\n**word**")
+    );
+    assert!(!receipt.snapshot.typing_marks.contains(&Mark::Bold));
+    assert_eq!(ok(session.undo()).snapshot.body, original);
+}
+
+#[test]
+fn excessive_empty_paragraphs_fall_back_without_changing_source() {
+    let original = "\n\n".repeat(crate::markdown::MAX_NODES + 1);
+    let session = ok(EditorSession::open(original.clone(), EditorMode::Rich));
+    assert_eq!(session.snapshot().mode, EditorMode::Source);
+    assert_eq!(session.snapshot().body, original);
+    assert_eq!(
+        session.snapshot().source_only_reason,
+        Some(EditorNotice::SourceOnly)
+    );
+}
+
+#[test]
 fn no_edit_open_switch_and_close_preserves_fixture_bytes() {
     for body in [
         "",
@@ -51,6 +316,8 @@ fn no_edit_open_switch_and_close_preserves_fixture_bytes() {
         "| a | b |\n| --- | --- |\n| x | y |\n",
         "```rust\ncode\n```\n",
         "line  \r\nnext\r\n",
+        "\r\n\r\nfirst\r\n\r\n\r\n\r\nlast\r\n\r\n",
+        "\n\n\n\n",
         "e\u{301} 😀",
         "unsupported <script>bad</script>",
     ] {
