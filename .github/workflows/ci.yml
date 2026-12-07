@@ -84,7 +84,7 @@ jobs:
           cat /etc/os-release
           uname -m
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libadwaita-1-dev weston dbus-daemon
           dpkg-query -W libgtk-4-dev libadwaita-1-dev libglib2.0-dev
           pkg-config --modversion gtk4 libadwaita-1 glib-2.0
           pkg-config --atleast-version=4.22 gtk4
@@ -99,6 +99,8 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo build --workspace --locked
           cargo test --workspace --locked
+      - name: Native Wayland editor and app smoke tests
+        run: bash scripts/test-native.sh
 
   candidate-msrv:
     name: Candidate MSRV

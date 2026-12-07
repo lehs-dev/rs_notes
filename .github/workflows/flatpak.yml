@@ -91,3 +91,12 @@ jobs:
           PY
           git diff --exit-code
           test -z "$(git status --porcelain --untracked-files=normal)"
+      - name: Keep the verified installable candidate
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: rs-notes-flatpak-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/rs-notes-flatpak/io.github.lehs_dev.rs_notes.flatpak
+            ${{ runner.temp }}/rs-notes-flatpak/commit.txt
+          if-no-files-found: error
+          retention-days: 14

@@ -5,6 +5,9 @@
 mod dialogs;
 mod management;
 
+#[cfg(test)]
+mod tests;
+
 use crate::state::collections::{Collection, ViewTicket};
 use management::{Browser, FolderMutation, NoteRow, Page, PlanAction};
 
