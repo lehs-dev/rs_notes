@@ -189,6 +189,45 @@ exported-permission results, then use the documented disposable installation
 procedure. The uploaded bundle is a development candidate; it does not close
 the manual native or portal acceptance gates.
 
+## Audit-tool security maintenance
+
+The current CI keeps cargo-deny **0.22.3** source pinned and verifies its
+original published archive and lock before applying a narrowly checked
+dependency repair in runner temporary storage. The published lock contains
+`serde_json 1.0.154`, affected by
+[RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) and
+[RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html).
+Both are fixed in **1.0.157**. At the December 8, 2026 maintenance review,
+0.22.3 remained the latest published cargo-deny release. In
+[Core CI #114](https://github.com/lehs-dev/rs_notes/actions/runs/47905770469),
+at PR head `542c01d3cb3835bd2e42e87de709137dfe953454`, its original graph
+failed the tool audit while the application audit passed.
+
+CI verifies the actual fixed serde_json archive against its registry checksum,
+manifest, existing MIT OR Apache-2.0 license and Rust 1.71 requirement. It then
+runs `cargo update --package serde_json --precise 1.0.157` only against the
+extracted tool. Full parsed-lock comparison permits exactly that package's
+version and checksum to change, preserving all other 187 packages, dependency
+edges, source identities and metadata. The complete derived lock is pinned
+to SHA-256 `06d34a4e1bbe75cf8f78f8bbc7956806b45eb267783a4ef32e370a5e69ea0cc2`.
+The fixed serde_json archive SHA-256 is
+`debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc`.
+
+The tool is installed from that same extracted source with `--locked --path`
+into a fresh temporary installation root. Its installed binary and retained
+lock are checked before separate tool/application audits run. The audited
+tool graph is the explicitly derived graph, not a claim that the vulnerable
+published lock passed. The application manifests and lock are unchanged.
+No advisory ignore, license exception, source allowance or successful-outcome
+requirement is added or relaxed; the historical exact webpki-roots exception
+and its provenance/dev-only checks remain in place. Final results belong in
+the candidate's CI and PR evidence.
+
+This maintenance implements the current app-completion request. It does not
+rewrite historical PD approvals or represent a new Human-approved policy
+exception. The original archive/lock hashes and historical records below
+remain evidence of the unmodified upstream package.
+
 ## Historical CORE-001 record
 
 The sections below preserve the original bootstrap dependency decisions and
