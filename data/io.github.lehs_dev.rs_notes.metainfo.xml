@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lehs_dev.rs_notes</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>RS Notes</name>
+  <summary>Local Markdown notes</summary>
+  <summary xml:lang="vi">Ghi chú Markdown cục bộ</summary>
+  <developer id="io.github.lehs_dev.rs_notes"><name>RS Notes contributors</name></developer>
+  <description>
+    <p>RS Notes is a native notes application for GNOME. Its library uses Markdown files as the authoritative content format. This development build is intended for Core Foundation verification, not production use.</p>
+    <p xml:lang="vi">RS Notes là ứng dụng ghi chú native cho GNOME, dùng tệp Markdown làm dữ liệu nội dung chính thức. Bản phát triển này dành cho kiểm thử nền tảng, chưa phải bản phát hành chính thức.</p>
+  </description>
+  <launchable type="desktop-id">io.github.lehs_dev.rs_notes.desktop</launchable>
+  <url type="homepage">https://github.com/lehs-dev/rs_notes</url>
+  <url type="bugtracker">https://github.com/lehs-dev/rs_notes/issues</url>
+  <content_rating type="oars-1.1"/>
+</component>

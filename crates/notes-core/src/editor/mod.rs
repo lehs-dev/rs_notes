@@ -6,6 +6,7 @@ pub use crate::api::editor_types::*;
 pub use crate::domain::{ByteRange, EditorMode};
 
 mod mapping;
+mod paragraphs;
 mod patch;
 mod session;
 

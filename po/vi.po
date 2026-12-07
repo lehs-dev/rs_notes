@@ -1,0 +1,879 @@
+# Vietnamese interface translations for RS Notes.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# AI-assisted translation; native UI review remains required.
+msgid ""
+msgstr ""
+"Project-Id-Version: RS Notes 0.1.0\n"
+"Report-Msgid-Bugs-To: https://github.com/lehs-dev/rs_notes/issues\n"
+"PO-Revision-Date: 2026-12-08 02:28+0700\n"
+"Last-Translator: OpenAI (AI-assisted translation)\n"
+"Language-Team: Vietnamese\n"
+"Language: vi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Action unavailable."
+msgstr "Thao tác này hiện không khả dụng."
+
+msgid "All Notes"
+msgstr "Tất cả ghi chú"
+
+msgid "Appearance"
+msgstr "Giao diện"
+
+msgid "Apply"
+msgstr "Áp dụng"
+
+msgid "Authoritative note changed or origin is unresolved. Copy, export or save as new instead."
+msgstr "Ghi chú đã lưu đã thay đổi hoặc chưa xác minh được nguồn gốc. Hãy sao chép, xuất hoặc lưu thành ghi chú mới."
+
+msgid "Back"
+msgstr "Quay lại"
+
+msgid "Bold"
+msgstr "In đậm"
+
+msgid "Bullet list"
+msgstr "Danh sách dấu đầu dòng"
+
+msgid "Cancel"
+msgstr "Hủy"
+
+msgid "Cannot open this note safely."
+msgstr "Không thể mở ghi chú này một cách an toàn."
+
+msgid "Captured"
+msgstr "Thời điểm lưu bản khôi phục"
+
+msgid "Checklist"
+msgstr "Danh sách việc cần làm"
+
+msgid "Choose a library directory"
+msgstr "Chọn thư mục thư viện"
+
+msgid "Choose a valid folder name without path separators."
+msgstr "Chọn tên thư mục hợp lệ, không có ký tự phân cách đường dẫn."
+
+msgid "Choose the destination folder."
+msgstr "Chọn thư mục đích."
+
+msgid "Clipboard read failed or exceeded 8 MiB. Nothing was pasted."
+msgstr "Không đọc được bộ nhớ tạm hoặc nội dung vượt quá 8 MiB. Chưa dán nội dung nào."
+
+msgid "Clipboard unavailable; draft retained."
+msgstr "Bộ nhớ tạm không khả dụng; bản nháp vẫn được giữ."
+
+msgid "Close"
+msgstr "Đóng"
+
+msgid "Close the active editing session before discarding its recovery stream."
+msgstr "Hãy đóng phiên chỉnh sửa đang hoạt động trước khi xóa bản khôi phục của phiên đó."
+
+msgid "Close this window and try again. Your notes have not been changed."
+msgstr "Hãy đóng cửa sổ này rồi thử lại. Nội dung ghi chú của bạn chưa bị thay đổi."
+
+msgid "Code"
+msgstr "Mã nội dòng"
+
+msgid "Color scheme"
+msgstr "Chế độ màu"
+
+msgid "Conflict — draft retained"
+msgstr "Có xung đột — bản nháp vẫn được giữ"
+
+msgid "Copy"
+msgstr "Sao chép"
+
+msgid "Copy Markdown"
+msgstr "Sao chép Markdown"
+
+msgid "Copy and clear rejected input"
+msgstr "Sao chép rồi xóa phần nhập bị từ chối"
+
+msgid "Copy draft"
+msgstr "Sao chép bản nháp"
+
+msgid "Core busy; retry the action."
+msgstr "Ứng dụng đang bận; hãy thử lại thao tác."
+
+msgid "Core operation failed"
+msgstr "Thao tác xử lý thất bại"
+
+msgid "Core unavailable. Copy your draft before closing."
+msgstr "Bộ xử lý không khả dụng. Hãy sao chép bản nháp trước khi đóng."
+
+msgid "Core unavailable; your draft is retained."
+msgstr "Bộ xử lý không khả dụng; bản nháp vẫn được giữ."
+
+msgid "Core will recheck the exact destination before replacing it. A changed destination requires a new confirmation."
+msgstr "Ứng dụng sẽ kiểm tra lại đúng tệp đích trước khi thay thế. Nếu tệp đích thay đổi, bạn sẽ cần xác nhận lại."
+
+msgid "Could not flush the draft. Stay on this note and resolve the error."
+msgstr "Không thể lưu hết bản nháp. Hãy giữ ghi chú này mở và xử lý lỗi."
+
+msgid "Could not load preferences"
+msgstr "Không thể tải tùy chọn"
+
+msgid "Could not open external link."
+msgstr "Không thể mở liên kết ngoài."
+
+msgid "Could not reconcile the note update. Your draft is retained; copy it before restarting."
+msgstr "Không thể đối chiếu thay đổi của ghi chú. Bản nháp vẫn được giữ; hãy sao chép trước khi khởi động lại."
+
+msgid "Could not start RS Notes"
+msgstr "Không thể khởi động RS Notes"
+
+msgid "Could not start the core bridge."
+msgstr "Không thể khởi động bộ xử lý của ứng dụng."
+
+msgid "Create"
+msgstr "Tạo"
+
+msgid "Create library"
+msgstr "Tạo thư viện"
+
+msgid "Created: newest"
+msgstr "Ngày tạo: mới nhất"
+
+msgid "Dark"
+msgstr "Tối"
+
+msgid "Default editor mode"
+msgstr "Chế độ soạn thảo mặc định"
+
+msgid "Default preferences are in use. Existing settings have not been overwritten."
+msgstr "Ứng dụng đang dùng tùy chọn mặc định. Các thiết lập hiện có chưa bị ghi đè."
+
+msgid "Delete folder"
+msgstr "Xóa thư mục"
+
+msgid "Delete folder and its contents?"
+msgstr "Xóa thư mục cùng nội dung bên trong?"
+
+msgid "Delete folder…"
+msgstr "Xóa thư mục…"
+
+msgid "Delete note"
+msgstr "Xóa ghi chú"
+
+msgid "Delete permanently"
+msgstr "Xóa vĩnh viễn"
+
+msgid "Delete permanently…"
+msgstr "Xóa vĩnh viễn…"
+
+msgid "Deleted"
+msgstr "Đã xóa lúc"
+
+msgid "Destination"
+msgstr "Đích đến"
+
+msgid "Destination could not be safely confirmed."
+msgstr "Không thể xác nhận đích đến một cách an toàn."
+
+msgid "Discard"
+msgstr "Loại bỏ"
+
+msgid "Discard RAM draft…"
+msgstr "Bỏ bản nháp trong bộ nhớ…"
+
+msgid "Discard in-memory draft?"
+msgstr "Bỏ bản nháp trong bộ nhớ?"
+
+msgid "Discard recovery snapshot?"
+msgstr "Xóa bản khôi phục?"
+
+msgid "Discard snapshot…"
+msgstr "Xóa bản khôi phục…"
+
+msgid "Discard unsaved changes…"
+msgstr "Bỏ thay đổi chưa lưu…"
+
+msgid "Draft changed; confirm again."
+msgstr "Bản nháp đã thay đổi; hãy xác nhận lại."
+
+msgid "Draft exported."
+msgstr "Đã xuất bản nháp."
+
+msgid "Edit link"
+msgstr "Sửa liên kết"
+
+msgid "Edit rejected; canonical draft retained. Copy rejected input before continuing."
+msgstr "Thay đổi bị từ chối; bản nháp gốc vẫn được giữ. Hãy sao chép phần nhập bị từ chối trước khi tiếp tục."
+
+msgid "Edit rejected; original draft retained."
+msgstr "Thay đổi bị từ chối; bản nháp gốc vẫn được giữ."
+
+msgid "Editing"
+msgstr "Soạn thảo"
+
+msgid "Empty Recently Deleted?"
+msgstr "Xóa hết mục Đã xóa gần đây?"
+
+msgid "Empty Recently Deleted…"
+msgstr "Xóa hết mục Đã xóa gần đây…"
+
+msgid "English"
+msgstr "Tiếng Anh"
+
+msgid "Expires"
+msgstr "Hết hạn lúc"
+
+msgid "Export Markdown draft"
+msgstr "Xuất bản nháp Markdown"
+
+msgid "Export draft…"
+msgstr "Xuất bản nháp…"
+
+msgid "Export…"
+msgstr "Xuất…"
+
+msgid "Files requiring attention"
+msgstr "Tệp cần xử lý"
+
+msgid "Find in note"
+msgstr "Tìm trong ghi chú"
+
+msgid "Finish or cancel IME composition before leaving."
+msgstr "Hãy hoàn tất hoặc hủy nội dung đang nhập bằng bộ gõ trước khi rời đi."
+
+msgid "Focus mode (Ctrl+Shift+F)"
+msgstr "Chế độ tập trung (Ctrl+Shift+F)"
+
+msgid "Folder"
+msgstr "Thư mục"
+
+msgid "Folder actions"
+msgstr "Thao tác thư mục"
+
+msgid "Folder name"
+msgstr "Tên thư mục"
+
+msgid "Folder names must be unique within their parent folder."
+msgstr "Tên các thư mục trong cùng một thư mục cha không được trùng nhau."
+
+msgid "Folder saved. Some derived data needs attention."
+msgstr "Đã lưu thư mục. Một số dữ liệu phụ trợ cần được kiểm tra."
+
+msgid "Folder updated."
+msgstr "Đã cập nhật thư mục."
+
+msgid "Follow system"
+msgstr "Theo hệ thống"
+
+msgid "Generation"
+msgstr "Lần chỉnh sửa"
+
+msgid "H2"
+msgstr "Tiêu đề 2"
+
+msgid "H3"
+msgstr "Tiêu đề 3"
+
+msgid "Heading"
+msgstr "Tiêu đề"
+
+msgid "Import Markdown"
+msgstr "Nhập Markdown"
+
+msgid "Import Markdown…"
+msgstr "Nhập Markdown…"
+
+msgid "Imported notes"
+msgstr "Ghi chú đã nhập"
+
+msgid "Indent"
+msgstr "Tăng thụt lề"
+
+msgid "Input held; copy rejected input before continuing."
+msgstr "Phần nhập được giữ lại; hãy sao chép phần nhập bị từ chối trước khi tiếp tục."
+
+msgid "Interface language"
+msgstr "Ngôn ngữ giao diện"
+
+msgid "Issues"
+msgstr "Vấn đề"
+
+msgid "Italic"
+msgstr "In nghiêng"
+
+msgid "Language"
+msgstr "Ngôn ngữ"
+
+msgid "Last edited: newest"
+msgstr "Sửa lần cuối: mới nhất"
+
+msgid "Last edited: oldest"
+msgstr "Sửa lần cuối: cũ nhất"
+
+msgid "Leave focus mode (Ctrl+Shift+F)"
+msgstr "Thoát chế độ tập trung (Ctrl+Shift+F)"
+
+msgid "Library"
+msgstr "Thư viện"
+
+msgid "Library changed. Review the action again."
+msgstr "Thư viện đã thay đổi. Hãy kiểm tra lại thao tác."
+
+msgid "Library changed. Select the files again."
+msgstr "Thư viện đã thay đổi. Hãy chọn lại các tệp."
+
+msgid "Library opened."
+msgstr "Đã mở thư viện."
+
+msgid "Library unavailable"
+msgstr "Thư viện không khả dụng"
+
+msgid "Light"
+msgstr "Sáng"
+
+msgid "Link edit rejected; copy held input before continuing."
+msgstr "Thay đổi liên kết bị từ chối; hãy sao chép phần nhập được giữ lại trước khi tiếp tục."
+
+msgid "Link label"
+msgstr "Văn bản liên kết"
+
+msgid "Loading notes…"
+msgstr "Đang tải ghi chú…"
+
+msgid "Main menu"
+msgstr "Trình đơn chính"
+
+msgid "Markdown documents"
+msgstr "Tài liệu Markdown"
+
+msgid "Markdown source"
+msgstr "Mã nguồn Markdown"
+
+msgid "Matches"
+msgstr "Kết quả khớp"
+
+msgid "Matching library"
+msgstr "Đúng thư viện gốc"
+
+msgid "Mode change rejected; original draft retained."
+msgstr "Không thể chuyển chế độ; bản nháp gốc vẫn được giữ."
+
+msgid "Move"
+msgstr "Di chuyển"
+
+msgid "Move folder"
+msgstr "Di chuyển thư mục"
+
+msgid "Move folder…"
+msgstr "Di chuyển thư mục…"
+
+msgid "Move note"
+msgstr "Di chuyển ghi chú"
+
+msgid "Move note to Recently Deleted?"
+msgstr "Chuyển ghi chú vào mục Đã xóa gần đây?"
+
+msgid "Move note…"
+msgstr "Di chuyển ghi chú…"
+
+msgid "Move to Recently Deleted…"
+msgstr "Chuyển vào mục Đã xóa gần đây…"
+
+msgid "Navigation session exhausted. Restart the app safely."
+msgstr "Phiên điều hướng đã đạt giới hạn. Hãy lưu bản nháp rồi khởi động lại ứng dụng."
+
+msgid "New folder"
+msgstr "Thư mục mới"
+
+msgid "New folder…"
+msgstr "Thư mục mới…"
+
+msgid "New note"
+msgstr "Ghi chú mới"
+
+msgid "Next match"
+msgstr "Kết quả tiếp theo"
+
+msgid "No note selected"
+msgstr "Chưa chọn ghi chú"
+
+msgid "No notes match your search."
+msgstr "Không có ghi chú nào khớp với nội dung tìm kiếm."
+
+msgid "No notes yet. Create a note or import a Markdown file."
+msgstr "Chưa có ghi chú. Hãy tạo ghi chú hoặc nhập một tệp Markdown."
+
+msgid "No other destination is available. Create another folder first."
+msgstr "Chưa có thư mục đích khác. Hãy tạo thêm thư mục trước."
+
+msgid "Note restored to Notes because the original folder is unavailable."
+msgstr "Đã khôi phục ghi chú vào thư mục Ghi chú vì thư mục gốc không còn khả dụng."
+
+msgid "Note restored."
+msgstr "Đã khôi phục ghi chú."
+
+msgid "Note saved. Some derived data needs attention."
+msgstr "Đã lưu ghi chú. Một số dữ liệu phụ trợ cần được kiểm tra."
+
+msgid "Note updated."
+msgstr "Đã cập nhật ghi chú."
+
+msgid "Notes"
+msgstr "Ghi chú"
+
+msgid "Notes can be restored from Recently Deleted for 30 days. Deleted folder hierarchy is not restored."
+msgstr "Bạn có thể khôi phục ghi chú từ mục Đã xóa gần đây trong 30 ngày. Cấu trúc thư mục đã xóa sẽ không được khôi phục."
+
+msgid "Numbered list"
+msgstr "Danh sách đánh số"
+
+msgid "Older"
+msgstr "Trước đó"
+
+msgid "Only supported HTTP, HTTPS and mailto destinations are accepted."
+msgstr "Chỉ chấp nhận đích đến HTTP, HTTPS và mailto được hỗ trợ."
+
+msgid "Only this exact recovery stream and generation will be removed. This cannot be undone."
+msgstr "Chỉ bản khôi phục đúng phiên và lần chỉnh sửa này sẽ bị xóa. Không thể hoàn tác."
+
+msgid "Open a library first."
+msgstr "Hãy mở thư viện trước."
+
+msgid "Open as unsaved draft"
+msgstr "Mở dưới dạng bản nháp chưa lưu"
+
+msgid "Open library"
+msgstr "Mở thư viện"
+
+msgid "Open link"
+msgstr "Mở liên kết"
+
+msgid "Open or create a library to begin."
+msgstr "Mở hoặc tạo thư viện để bắt đầu."
+
+msgid "Operation completed."
+msgstr "Đã hoàn tất thao tác."
+
+msgid "Origin unresolved"
+msgstr "Chưa xác minh được nguồn gốc"
+
+msgid "Original recovery stream is retained until explicit discard."
+msgstr "Bản khôi phục gốc được giữ cho đến khi bạn chủ động xóa."
+
+msgid "Outcome uncertain — reconcile before retry"
+msgstr "Chưa rõ kết quả — đối chiếu trước khi thử lại"
+
+msgid "Outdent"
+msgstr "Giảm thụt lề"
+
+msgid "Paragraph"
+msgstr "Đoạn văn"
+
+msgid "Paste Markdown"
+msgstr "Dán Markdown"
+
+msgid "Paste plain text"
+msgstr "Dán văn bản thuần"
+
+msgid "Paste rejected; copy held input or use Source mode."
+msgstr "Thao tác dán bị từ chối; hãy sao chép phần nhập được giữ lại hoặc dùng chế độ Markdown."
+
+msgid "Paste target changed; input retained for explicit copy."
+msgstr "Vị trí dán đã thay đổi; nội dung vẫn được giữ để bạn sao chép."
+
+msgid "Permanently delete this note?"
+msgstr "Xóa vĩnh viễn ghi chú này?"
+
+msgid "Pin note"
+msgstr "Ghim ghi chú"
+
+msgid "Pinned"
+msgstr "Đã ghim"
+
+msgid "Place the caret inside a checklist item."
+msgstr "Đặt con trỏ vào một mục trong danh sách việc cần làm."
+
+msgid "Place the caret inside a link."
+msgstr "Đặt con trỏ vào một liên kết."
+
+msgid "Preferences"
+msgstr "Tùy chọn"
+
+msgid "Preferences saved. Language changes take effect after restarting the app."
+msgstr "Đã lưu tùy chọn. Ngôn ngữ mới sẽ được áp dụng sau khi khởi động lại ứng dụng."
+
+msgid "Previous 30 days"
+msgstr "30 ngày qua"
+
+msgid "Previous 7 days"
+msgstr "7 ngày qua"
+
+msgid "Previous match"
+msgstr "Kết quả trước"
+
+msgid "Quit"
+msgstr "Thoát"
+
+msgid "Quote"
+msgstr "Trích dẫn"
+
+msgid "Rebuild search index"
+msgstr "Tạo lại chỉ mục tìm kiếm"
+
+msgid "Recently Deleted"
+msgstr "Đã xóa gần đây"
+
+msgid "Recently Deleted is empty. Deleted notes remain here for 30 days."
+msgstr "Mục Đã xóa gần đây đang trống. Ghi chú đã xóa được giữ ở đây trong 30 ngày."
+
+msgid "Recently Deleted is read-only. Restore the note to edit it."
+msgstr "Mục Đã xóa gần đây chỉ cho phép đọc. Hãy khôi phục ghi chú để chỉnh sửa."
+
+msgid "Recently Deleted — read-only"
+msgstr "Đã xóa gần đây — chỉ đọc"
+
+msgid "Recovered draft opened. Save explicitly to update the note; original snapshot retained."
+msgstr "Đã mở bản nháp khôi phục. Hãy chủ động lưu để cập nhật ghi chú; bản khôi phục gốc vẫn được giữ."
+
+msgid "Recovered draft — explicit Save required"
+msgstr "Bản nháp khôi phục — cần chủ động lưu"
+
+msgid "Recovery"
+msgstr "Khôi phục"
+
+msgid "Recovery Center"
+msgstr "Trung tâm khôi phục"
+
+msgid "Recovery available for latest committed draft"
+msgstr "Đã có bản khôi phục cho nội dung vừa nhập"
+
+msgid "Recovery failed — draft retained in memory"
+msgstr "Tạo bản khôi phục thất bại — bản nháp vẫn trong bộ nhớ"
+
+msgid "Recovery pending"
+msgstr "Đang chờ tạo bản khôi phục"
+
+msgid "Recovery snapshots"
+msgstr "Bản khôi phục"
+
+msgid "Redo"
+msgstr "Làm lại"
+
+msgid "Remove bold"
+msgstr "Bỏ in đậm"
+
+msgid "Remove code"
+msgstr "Bỏ định dạng mã"
+
+msgid "Remove italic"
+msgstr "Bỏ in nghiêng"
+
+msgid "Remove link"
+msgstr "Bỏ liên kết"
+
+msgid "Remove strike"
+msgstr "Bỏ gạch ngang"
+
+msgid "Rename"
+msgstr "Đổi tên"
+
+msgid "Rename folder"
+msgstr "Đổi tên thư mục"
+
+msgid "Rename folder…"
+msgstr "Đổi tên thư mục…"
+
+msgid "Replace"
+msgstr "Thay thế"
+
+msgid "Replace existing file?"
+msgstr "Thay thế tệp hiện có?"
+
+msgid "Resolve pending editor input before leaving."
+msgstr "Hãy xử lý phần nhập còn chờ trong trình soạn thảo trước khi rời đi."
+
+msgid "Restart RS Notes after changing language to update every label. Your notes are unchanged."
+msgstr "Khởi động lại RS Notes sau khi đổi ngôn ngữ để cập nhật toàn bộ giao diện. Nội dung ghi chú không thay đổi."
+
+msgid "Restore"
+msgstr "Khôi phục"
+
+msgid "Rich mode"
+msgstr "Chế độ định dạng"
+
+msgid "Rich text"
+msgstr "Văn bản có định dạng"
+
+msgid "Rule"
+msgstr "Đường phân cách"
+
+msgid "Save / retry"
+msgstr "Lưu / thử lại"
+
+msgid "Save as new note"
+msgstr "Lưu thành ghi chú mới"
+
+msgid "Save draft as new note"
+msgstr "Lưu bản nháp thành ghi chú mới"
+
+msgid "Save error — retry or copy draft"
+msgstr "Lỗi lưu — thử lại hoặc sao chép bản nháp"
+
+msgid "Save preferences"
+msgstr "Lưu tùy chọn"
+
+msgid "Saved"
+msgstr "Đã lưu"
+
+msgid "Saving recovery snapshot…"
+msgstr "Đang lưu bản khôi phục…"
+
+msgid "Saving…"
+msgstr "Đang lưu…"
+
+msgid "Search all active notes (Ctrl+K)"
+msgstr "Tìm trong mọi ghi chú chưa xóa (Ctrl+K)"
+
+msgid "Search all notes"
+msgstr "Tìm trong tất cả ghi chú"
+
+msgid "Search index degraded"
+msgstr "Chỉ mục tìm kiếm cần được khôi phục"
+
+msgid "Search index rebuilt with warnings. Some notes need attention."
+msgstr "Đã tạo lại chỉ mục tìm kiếm nhưng có cảnh báo. Một số ghi chú cần được kiểm tra."
+
+msgid "Search index rebuilt."
+msgstr "Đã tạo lại chỉ mục tìm kiếm."
+
+msgid "Search is unavailable. Rebuild the search index from the app menu."
+msgstr "Tìm kiếm không khả dụng. Hãy tạo lại chỉ mục tìm kiếm từ trình đơn ứng dụng."
+
+msgid "Search results — All Notes"
+msgstr "Kết quả tìm kiếm — Tất cả ghi chú"
+
+msgid "Search session exhausted. Restart the app safely."
+msgstr "Phiên tìm kiếm đã đạt giới hạn. Hãy lưu bản nháp rồi khởi động lại ứng dụng."
+
+msgid "Searching…"
+msgstr "Đang tìm kiếm…"
+
+msgid "Select a snapshot to read its exact version."
+msgstr "Chọn một bản khôi phục để đọc đúng phiên bản đã lưu."
+
+msgid "Select task text without its checkbox, or edit in Source mode."
+msgstr "Chọn văn bản của mục, không chọn ô đánh dấu, hoặc chỉnh sửa trong chế độ Markdown."
+
+msgid "Show library (F9)"
+msgstr "Hiện thư viện (F9)"
+
+msgid "Some checklist items cannot be mapped safely; use Source mode for those items."
+msgstr "Một số mục không thể chỉnh sửa an toàn ở chế độ định dạng; hãy dùng chế độ Markdown cho các mục đó."
+
+msgid "Some notes need attention. Their original files are preserved; search and previews may be incomplete."
+msgstr "Một số ghi chú cần được kiểm tra. Tệp gốc vẫn được giữ; kết quả tìm kiếm và phần xem trước có thể chưa đầy đủ."
+
+msgid "Sort notes"
+msgstr "Sắp xếp ghi chú"
+
+msgid "Source mode"
+msgstr "Chế độ Markdown"
+
+msgid "Source projection mismatch; canonical draft retained."
+msgstr "Nội dung hiển thị không khớp nguồn; bản nháp gốc vẫn được giữ."
+
+msgid "Starting RS Notes…"
+msgstr "Đang khởi động RS Notes…"
+
+msgid "Starting core…"
+msgstr "Đang khởi động…"
+
+msgid "Storage recovery required; do not retry blindly."
+msgstr "Cần khôi phục dữ liệu lưu trữ; hãy kiểm tra trước khi thử lại."
+
+msgid "Strike"
+msgstr "Gạch ngang"
+
+msgid "Task"
+msgstr "Việc cần làm"
+
+msgid "The default mode applies when opening a note. Unsupported Rich content stays in Source mode."
+msgstr "Chế độ mặc định được áp dụng khi mở ghi chú. Nội dung không được hỗ trợ ở chế độ định dạng sẽ dùng chế độ Markdown."
+
+msgid "The folder changed. Your draft is retained; reopen the library before editing."
+msgstr "Thư mục đã thay đổi. Bản nháp vẫn được giữ; hãy mở lại thư viện trước khi chỉnh sửa."
+
+msgid "The operation needs attention. Completed changes are shown; remaining data is preserved. Reopen the library before retrying."
+msgstr "Thao tác cần được kiểm tra. Các thay đổi đã hoàn tất được hiển thị; dữ liệu còn lại vẫn được giữ. Hãy mở lại thư viện trước khi thử lại."
+
+msgid "This collection is unavailable."
+msgstr "Mục này hiện không khả dụng."
+
+msgid "This library is read-only or needs recovery."
+msgstr "Thư viện này chỉ cho phép đọc hoặc cần được khôi phục."
+
+msgid "This location has no supported native path."
+msgstr "Ứng dụng không hỗ trợ đường dẫn của vị trí này."
+
+msgid "This note is available in Source mode to preserve its Markdown."
+msgstr "Ghi chú này được mở trong chế độ Markdown để giữ nguyên nội dung gốc."
+
+msgid "This permanently deletes the listed notes and cannot be undone."
+msgstr "Thao tác này sẽ xóa vĩnh viễn các ghi chú được liệt kê và không thể hoàn tác."
+
+msgid "Title: A–Z"
+msgstr "Tiêu đề: A–Z"
+
+msgid "Title: Z–A"
+msgstr "Tiêu đề: Z–A"
+
+msgid "Tiếng Việt"
+msgstr "Tiếng Việt"
+
+msgid "Today"
+msgstr "Hôm nay"
+
+msgid "Toggle checklist item"
+msgstr "Đánh dấu hoặc bỏ đánh dấu mục"
+
+msgid "Toggle task"
+msgstr "Đánh dấu việc cần làm"
+
+msgid "Top level"
+msgstr "Cấp ngoài cùng"
+
+msgid "Undo"
+msgstr "Hoàn tác"
+
+msgid "Unexpected core reply; retained local state."
+msgstr "Nhận được phản hồi không mong đợi; nội dung hiện tại vẫn được giữ."
+
+msgid "Unpin note"
+msgstr "Bỏ ghim ghi chú"
+
+msgid "Unsaved"
+msgstr "Chưa lưu"
+
+msgid "Unsaved text may be lost. Existing recovery snapshots are kept. Copy or export first if needed."
+msgstr "Nội dung chưa lưu có thể bị mất. Các bản khôi phục hiện có vẫn được giữ. Hãy sao chép hoặc xuất trước nếu cần."
+
+msgid "Unsupported link destination; nothing was opened."
+msgstr "Đích liên kết không được hỗ trợ; chưa mở nội dung nào."
+
+msgid "Untitled"
+msgstr "Không tiêu đề"
+
+msgid "Use Rich mode to edit links."
+msgstr "Dùng chế độ định dạng để sửa liên kết."
+
+msgid "Wait for outstanding writes or IME composition before discarding."
+msgstr "Chờ các thao tác lưu hoặc bộ gõ hoàn tất trước khi loại bỏ bản nháp."
+
+msgid "Worker failed — copy draft"
+msgstr "Bộ xử lý gặp lỗi — hãy sao chép bản nháp"
+
+msgid "Yesterday"
+msgstr "Hôm qua"
+
+msgid "folder"
+msgstr "thư mục"
+
+msgid "folders"
+msgstr "thư mục"
+
+msgid "note"
+msgstr "ghi chú"
+
+msgid "notes"
+msgstr "ghi chú"
+
+msgid "Choose a note, or start a new one."
+msgstr "Chọn ghi chú trong danh sách hoặc tạo ghi chú mới."
+
+msgid "Close search"
+msgstr "Đóng tìm kiếm"
+
+msgid "Copy and continue"
+msgstr "Sao chép và tiếp tục"
+
+msgid "Editor unavailable — note retained"
+msgstr "Chưa thể soạn thảo — ghi chú vẫn được giữ nguyên"
+
+msgid "Finish or review the current edit before continuing."
+msgstr "Hoàn tất hoặc xem lại nội dung đang nhập trước khi tiếp tục."
+
+msgid "Folders"
+msgstr "Thư mục"
+
+msgid "Format text"
+msgstr "Định dạng văn bản"
+
+msgid "Hide library (F9)"
+msgstr "Ẩn thư viện (F9)"
+
+msgid "Keep text"
+msgstr "Giữ nội dung"
+
+msgid "Last message"
+msgstr "Thông báo gần nhất"
+
+msgid "Markdown"
+msgstr "Markdown"
+
+msgid "Note actions"
+msgstr "Tác vụ ghi chú"
+
+msgid "Paragraph style"
+msgstr "Kiểu đoạn"
+
+msgid "Remove formatting"
+msgstr "Bỏ định dạng"
+
+msgid "Review text"
+msgstr "Xem nội dung"
+
+msgid "Review your text"
+msgstr "Xem lại nội dung"
+
+msgid "Search results"
+msgstr "Kết quả tìm kiếm"
+
+msgid "Select a note"
+msgstr "Chọn một ghi chú"
+
+msgid "Some text is waiting for review."
+msgstr "Có nội dung đang chờ bạn xem lại."
+
+msgid "Some text needs your review. Your note is kept."
+msgstr "Có nội dung cần xem lại. Ghi chú vẫn được giữ nguyên."
+
+msgid "Text copied. You can continue editing."
+msgstr "Đã sao chép. Bạn có thể tiếp tục viết."
+
+msgid "Text style"
+msgstr "Kiểu chữ"
+
+msgid "Text waiting for review"
+msgstr "Có nội dung cần xem lại"
+
+msgid "The link could not be added. Review the text we kept."
+msgstr "Chưa thể thêm liên kết. Hãy xem lại nội dung đã được giữ lại."
+
+msgid "The note changed before the paste finished. Your pasted text is kept for review."
+msgstr "Ghi chú đã thay đổi trước khi dán xong. Nội dung được giữ lại để bạn xem lại."
+
+msgid "The retained text changed. Review it again before continuing."
+msgstr "Nội dung được giữ lại đã thay đổi. Hãy xem lại trước khi tiếp tục."
+
+msgid "This edit could not be applied. Review the text we kept."
+msgstr "Chưa thể áp dụng thay đổi này. Hãy xem lại nội dung đã được giữ lại."
+
+msgid "This paste could not be applied. Review the text we kept."
+msgstr "Chưa thể dán vào ghi chú. Hãy xem lại nội dung đã được giữ lại."
+
+msgid "This text could not be added to the note. It is kept here until you copy it and choose to continue."
+msgstr "Nội dung này chưa được thêm vào ghi chú. Ứng dụng giữ lại cho đến khi bạn sao chép và chọn tiếp tục."
+
+msgid "{count} note"
+msgstr "{count} ghi chú"
+
+msgid "{count} notes"
+msgstr "{count} ghi chú"

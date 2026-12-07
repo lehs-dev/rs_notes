@@ -3,20 +3,26 @@
 //! composes the two private ports. A durable storage receipt is never
 //! rolled back or turned into a failed save by derived-index errors.
 
+use super::{
+    destructive::{self, PlannedAction},
+    recovery::{self, RecoveryStreams},
+};
 use crate::{
     api::{
-        AffectedIdentity, AppSettings, CatalogGeneration, CatalogSnapshot, CoreError, CoreWarning,
-        Effect, ErrorCode, ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion,
-        ImportItem, ImportReport, IndexStatus, ListScope, MutationReceipt, NoteId, NoteList,
-        NoteLocation, NoteLocationKind, NoteSummary, NoteVersion, OpenMode, OperationState,
-        ProjectionGeneration, RecoveryHint, SaveBodyReceipt, SaveBodyRequest, SearchQuery,
-        SearchResults, SettingsPatch, SortDirection, SortField, SortSpec, Timestamp, VersionedNote,
-        WarningCode, validate_body,
+        AffectedIdentity, AffectedVersion, AppSettings, CatalogGeneration, CatalogSnapshot,
+        CoreError, CoreWarning, DestructiveIntent, DraftGeneration, DraftSnapshot, Effect,
+        ErrorCode, ExportDraftSource, ExportReceipt, FolderId, FolderInfo, FolderName,
+        FolderVersion, ImportItem, ImportReport, IndexStatus, LibraryIssue, ListScope,
+        MutationReceipt, NoteId, NoteList, NoteLocation, NoteLocationKind, NoteSummary,
+        NoteVersion, OpenMode, OperationId, OperationReport, OperationState, RecoveryDraft,
+        RecoveryHint, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt,
+        SaveBodyReceipt, SaveBodyRequest, SearchQuery, SearchResults, SettingsPatch, SortDirection,
+        SortField, SortSpec, Timestamp, TrashInfo, VersionedNote, WarningCode, validate_body,
     },
     markdown::{self, DerivedText},
     ports::{
         search::{IndexBinding, IndexChange, SearchIndexPort},
-        storage::{ExportAuthorization, ExportObservation, LibraryScan, StoragePort},
+        storage::{BatchAction, ExportAuthorization, ExportObservation, LibraryScan, StoragePort},
     },
 };
 use std::{
@@ -40,13 +46,27 @@ fn index_warning() -> CoreWarning {
     }
 }
 
-fn derived(body: &str) -> Result<DerivedText, CoreError> {
-    markdown::parse(body, ProjectionGeneration::default())
-        .map(|parsed| parsed.derived)
-        .map_err(|_| error(ErrorCode::InvalidInput))
+fn derived(body: &str) -> Result<Option<DerivedText>, CoreError> {
+    markdown::derive_text(body).map_err(|_| error(ErrorCode::InvalidInput))
 }
 
-fn summary(note: &VersionedNote, derived: DerivedText) -> Result<NoteSummary, CoreError> {
+fn summary_issue(id: NoteId) -> LibraryIssue {
+    LibraryIssue {
+        code: ErrorCode::UnsupportedEdit,
+        context: crate::api::ErrorContext {
+            affected: vec![AffectedIdentity::Note(id)],
+            ..Default::default()
+        },
+    }
+}
+
+#[derive(Clone)]
+struct DisplayText {
+    title: Option<String>,
+    preview: String,
+}
+
+fn summary(note: &VersionedNote, text: Option<&DisplayText>) -> Result<NoteSummary, CoreError> {
     let folder_id = note
         .note
         .location
@@ -55,8 +75,8 @@ fn summary(note: &VersionedNote, derived: DerivedText) -> Result<NoteSummary, Co
     Ok(NoteSummary {
         id: note.note.id,
         folder_id,
-        title: derived.title,
-        preview: derived.preview,
+        title: text.and_then(|text| text.title.clone()),
+        preview: text.map_or_else(String::new, |text| text.preview.clone()),
         created_at: note.note.created_at,
         updated_at: note.note.updated_at,
         pinned: note.note.pinned,
@@ -94,9 +114,10 @@ fn same_scan(left: &LibraryScan, right: &LibraryScan) -> bool {
 struct View {
     scan: LibraryScan,
     notes: BTreeMap<NoteId, VersionedNote>,
+    summaries: BTreeMap<NoteId, Option<DisplayText>>,
 }
 
-fn capture(storage: &mut dyn StoragePort) -> Result<View, CoreError> {
+fn capture(storage: &mut dyn StoragePort, previous: Option<&View>) -> Result<View, CoreError> {
     let before = storage.scan()?;
     let mut notes = BTreeMap::new();
     for note in storage.committed_notes()? {
@@ -123,7 +144,35 @@ fn capture(storage: &mut dyn StoragePort) -> Result<View, CoreError> {
     if count != notes.len() {
         return Err(error(ErrorCode::RevisionConflict));
     }
-    Ok(View { scan: after, notes })
+    let mut summaries = BTreeMap::new();
+    for (id, note) in &notes {
+        // Keep only display metadata, not another full visible-body copy.
+        // Revision-bound reuse avoids reparsing every unaffected document
+        // when one note is saved or the catalog is refreshed.
+        let text = if let Some(previous) = previous
+            && previous
+                .notes
+                .get(id)
+                .is_some_and(|old| old.version == note.version)
+        {
+            previous
+                .summaries
+                .get(id)
+                .ok_or_else(|| error(ErrorCode::InternalInvariant))?
+                .clone()
+        } else {
+            derived(&note.note.body)?.map(|text| DisplayText {
+                title: text.title,
+                preview: text.preview,
+            })
+        };
+        summaries.insert(*id, text);
+    }
+    Ok(View {
+        scan: after,
+        notes,
+        summaries,
+    })
 }
 
 pub(crate) struct Lifecycle {
@@ -132,6 +181,11 @@ pub(crate) struct Lifecycle {
     view: Option<View>,
     generation: CatalogGeneration,
     index_ok: bool,
+    recovery_streams: RecoveryStreams,
+    // Trash bodies are loaded lazily by ListTrash. Retain only observed
+    // summary failures, bound to the exact version; they never affect
+    // storage access or authorize a destructive operation.
+    unavailable_trash_summaries: BTreeMap<NoteId, NoteVersion>,
 }
 
 impl Lifecycle {
@@ -142,6 +196,8 @@ impl Lifecycle {
             view: None,
             generation: CatalogGeneration::default(),
             index_ok: false,
+            recovery_streams: RecoveryStreams::default(),
+            unavailable_trash_summaries: BTreeMap::new(),
         }
     }
 
@@ -170,7 +226,8 @@ impl Lifecycle {
         self.view = None;
         self.index_ok = false;
         self.generation = next;
-        if let Ok(view) = capture(self.storage.as_mut())
+        self.unavailable_trash_summaries.clear();
+        if let Ok(view) = capture(self.storage.as_mut(), None)
             && binding(&view.scan) == binding(&scan)
         {
             let snapshots = view.notes.values().cloned().collect::<Vec<_>>();
@@ -179,6 +236,7 @@ impl Lifecycle {
                 .activate(binding(&view.scan), next, &snapshots)
                 .is_ok();
             scan = view.scan.clone();
+            scan.issues = self.catalog_issues(&view);
             self.view = Some(view);
         }
         Ok(MutationReceipt {
@@ -195,7 +253,7 @@ impl Lifecycle {
     // Refresh from authority before any read/mutation. Do not assume an
     // old catalog or an index generation is proof of current file identity.
     fn refresh(&mut self) -> Result<(), CoreError> {
-        let next_view = match capture(self.storage.as_mut()) {
+        let next_view = match capture(self.storage.as_mut(), self.view.as_ref()) {
             Ok(view) => view,
             Err(failure) => {
                 self.view = None;
@@ -217,6 +275,11 @@ impl Lifecycle {
     }
 
     fn publish_view(&mut self, view: View, next: CatalogGeneration) {
+        self.unavailable_trash_summaries.retain(|id, version| {
+            view.scan.notes.iter().any(|note| {
+                note.id == *id && note.location == NoteLocation::Trash && note.version == *version
+            })
+        });
         let previous = self.generation;
         let root = binding(&view.scan);
         let result = match self.view.as_ref() {
@@ -277,7 +340,7 @@ impl Lifecycle {
     ) -> MutationReceipt<T> {
         // Storage has already acknowledged durability. Refresh errors
         // invalidate the view/index, but the durable receipt survives.
-        match capture(self.storage.as_mut()) {
+        match capture(self.storage.as_mut(), self.view.as_ref()) {
             Ok(view)
                 if changed
                     || self
@@ -309,6 +372,27 @@ impl Lifecycle {
         self.view.as_ref().ok_or_else(|| error(ErrorCode::NotFound))
     }
 
+    fn catalog_issues(&self, view: &View) -> Vec<LibraryIssue> {
+        let mut issues = view.scan.issues.clone();
+        issues.extend(
+            view.summaries
+                .iter()
+                .filter(|(_, text)| text.is_none())
+                .map(|(id, _)| summary_issue(*id)),
+        );
+        issues.extend(
+            view.scan
+                .notes
+                .iter()
+                .filter(|note| {
+                    note.location == NoteLocation::Trash
+                        && self.unavailable_trash_summaries.get(&note.id) == Some(&note.version)
+                })
+                .map(|note| summary_issue(note.id)),
+        );
+        issues
+    }
+
     pub(crate) fn catalog(&mut self) -> Result<CatalogSnapshot, CoreError> {
         self.refresh()?;
         let view = self.view()?;
@@ -327,7 +411,7 @@ impl Lifecycle {
             folders: view.scan.folders.clone(),
             active_total,
             trash_total,
-            issues: view.scan.issues.clone(),
+            issues: self.catalog_issues(view),
         })
     }
 
@@ -344,7 +428,14 @@ impl Lifecycle {
             if matches!(scope, ListScope::Folder(id) if note.note.folder_id != Some(id)) {
                 continue;
             }
-            rows.push(summary(note, derived(&note.note.body)?)?);
+            // Missing derived text is an explicit catalog issue, not an
+            // empty body or a reason to hide the note and its siblings.
+            let text = view
+                .summaries
+                .get(&note.note.id)
+                .ok_or_else(|| error(ErrorCode::InternalInvariant))?
+                .as_ref();
+            rows.push(summary(note, text)?);
         }
         rows.sort_by(|a, b| {
             let ordering = match sort.field {
@@ -411,20 +502,21 @@ impl Lifecycle {
         // Source storage is independent of rich-parser resource limits.
         // A missing derived summary is explicitly marked in the receipt.
         validate_body(&request.body)?;
-        let text = markdown::parse(&request.body, ProjectionGeneration::default())
-            .map(|parsed| parsed.derived);
+        let text = derived(&request.body)?;
         let folder_id = request
             .expected
             .location()
             .folder_id()
             .ok_or_else(|| error(ErrorCode::WrongLocation))?;
         let next = self.prepare_mutation()?;
+        let root = binding(&self.view()?.scan);
+        self.recovery_streams.validate_save(root, &request)?;
         let outcome = self
             .storage
             .write_body(request.id, &request.expected, &request.body, now);
         let note = self.mutation_result(outcome)?;
         let changed = request.expected != note.version;
-        let summary_unavailable = text.is_err();
+        let summary_unavailable = text.is_none();
         // The approved receipt has a mandatory summary. On parser failure
         // its metadata/version are real, but title/preview are absent;
         // RecoverableIssue identifies the affected note. Never use this
@@ -452,9 +544,21 @@ impl Lifecycle {
             },
             changed,
         };
-        // CORE-008 owns same-stream cleanup; the receipt retains the exact
-        // session/generation/recovery identity, including durable no-op saves.
+        // Acknowledge only after storage confirms durability, including
+        // durable no-op. Cleanup uses exact observed record version/origin.
+        let cleanup = self
+            .recovery_streams
+            .acknowledge(self.storage.as_ref(), root, &request);
         let mut result = self.finish(receipt, next, changed);
+        if cleanup.is_err() {
+            result.warnings.push(CoreWarning {
+                code: WarningCode::RecoverySnapshotFailed,
+                context: crate::api::ErrorContext {
+                    affected: vec![AffectedIdentity::Note(request.id)],
+                    ..Default::default()
+                },
+            });
+        }
         if summary_unavailable {
             result.warnings.push(CoreWarning {
                 code: WarningCode::RecoverableIssue,
@@ -652,5 +756,256 @@ impl Lifecycle {
         authorization: &ExportAuthorization,
     ) -> Result<ExportReceipt, CoreError> {
         self.storage.export_body(body, destination, authorization)
+    }
+    pub(crate) fn plan_destructive(
+        &mut self,
+        intent: DestructiveIntent,
+    ) -> Result<PlannedAction, CoreError> {
+        self.refresh()?;
+        destructive::plan(&self.view()?.scan, self.generation, intent)
+    }
+
+    pub(crate) fn revalidate_destructive(&mut self, plan: &PlannedAction) -> Result<(), CoreError> {
+        self.refresh()?;
+        plan.revalidate(&self.view()?.scan, self.generation)
+    }
+
+    /// Called only with an already consumed, validated runtime token.
+    pub(crate) fn execute_destructive(
+        &mut self,
+        plan: &PlannedAction,
+        now: Timestamp,
+    ) -> Result<MutationReceipt<OperationReport>, CoreError> {
+        self.revalidate_destructive(plan)?;
+        match &plan.intent {
+            DestructiveIntent::TrashNote { id, .. } => {
+                self.execute_batch(BatchAction::TrashNote(*id), &plan.affected, now)
+            }
+            DestructiveIntent::PurgeNote { id, .. } => {
+                self.execute_batch(BatchAction::PurgeNote(*id), &plan.affected, now)
+            }
+            DestructiveIntent::DeleteFolder { id, .. } => {
+                self.execute_batch(BatchAction::DeleteFolder(*id), &plan.affected, now)
+            }
+            DestructiveIntent::EmptyTrash => {
+                self.execute_batch(BatchAction::EmptyTrash, &plan.affected, now)
+            }
+        }
+    }
+
+    fn execute_batch(
+        &mut self,
+        action: BatchAction,
+        affected: &[AffectedVersion],
+        now: Timestamp,
+    ) -> Result<MutationReceipt<OperationReport>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let outcome = self.storage.execute_batch(action, affected, now);
+        let report = self.mutation_result(outcome)?;
+        if report.state == OperationState::RecoveryRequired {
+            // Do not serve a stale view or query during a blocked intent,
+            // even when no completed step has yet been acknowledged.
+            self.view = None;
+            self.index_ok = false;
+            self.generation = next;
+            return Ok(MutationReceipt {
+                value: report,
+                catalog_generation: self.generation,
+                warnings: vec![
+                    index_warning(),
+                    CoreWarning {
+                        code: WarningCode::RecoverableIssue,
+                        context: Default::default(),
+                    },
+                ],
+            });
+        }
+        let changed = !report.completed.is_empty();
+        Ok(self.finish(report, next, changed))
+    }
+
+    /// Runtime supplies a trusted clock sample; an observed discontinuity
+    /// skips all automatic destructive work rather than expiring by guess.
+    pub(crate) fn cleanup_expired(
+        &mut self,
+        now: Timestamp,
+        clock_trusted: bool,
+    ) -> Result<MutationReceipt<OperationReport>, CoreError> {
+        self.refresh()?;
+        let scan = &self.view()?.scan;
+        let mut affected = Vec::new();
+        let mut skipped_clock = !clock_trusted;
+        for note in &scan.notes {
+            if let Some(trash) = note.trash {
+                if now < trash.deleted_at || destructive::expires_at(trash.deleted_at).is_err() {
+                    skipped_clock = true;
+                }
+                if destructive::eligible(trash.deleted_at, now, clock_trusted) {
+                    affected.push(AffectedVersion::Note {
+                        id: note.id,
+                        version: note.version.clone(),
+                    });
+                }
+            }
+        }
+        affected.sort_by_key(|item| match item {
+            AffectedVersion::Note { id, .. } => Some(*id),
+            AffectedVersion::Folder { .. } => None,
+        });
+        let mut receipt = if affected.is_empty() {
+            MutationReceipt {
+                value: OperationReport {
+                    operation_id: OperationId::generate()?,
+                    state: OperationState::Complete,
+                    completed: Vec::new(),
+                    pending: Vec::new(),
+                    failures: Vec::new(),
+                },
+                catalog_generation: self.generation,
+                warnings: Vec::new(),
+            }
+        } else {
+            self.execute_batch(BatchAction::Expired, &affected, now)?
+        };
+        if skipped_clock {
+            receipt.warnings.push(CoreWarning {
+                code: WarningCode::RecoverableIssue,
+                context: Default::default(),
+            });
+        }
+        Ok(receipt)
+    }
+
+    pub(crate) fn list_trash(&mut self) -> Result<(CatalogGeneration, Vec<TrashInfo>), CoreError> {
+        self.refresh()?;
+        let generation = self.generation;
+        let headers = self.view()?.scan.notes.clone();
+        let mut entries = Vec::new();
+        for header in headers {
+            if header.location != NoteLocation::Trash {
+                continue;
+            }
+            let metadata = header
+                .trash
+                .ok_or_else(|| error(ErrorCode::InternalInvariant))?;
+            let note = self.storage.read_note(header.id, Some(&header.version))?;
+            let text = derived(&note.note.body)?;
+            if text.is_none() {
+                self.unavailable_trash_summaries
+                    .insert(header.id, note.version.clone());
+            } else {
+                self.unavailable_trash_summaries.remove(&header.id);
+            }
+            entries.push(TrashInfo {
+                note_id: header.id,
+                title: text.and_then(|text| text.title),
+                deleted_at: metadata.deleted_at,
+                original_folder_id: metadata.original_folder_id,
+                expires_at: destructive::expires_at(metadata.deleted_at)?,
+                version: note.version,
+            });
+        }
+        entries.sort_by_key(|entry| (std::cmp::Reverse(entry.deleted_at), entry.note_id));
+        Ok((generation, entries))
+    }
+
+    /// Only the destructive plan executor may call this worker-side seam.
+    pub(crate) fn trash_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        now: Timestamp,
+    ) -> Result<MutationReceipt<VersionedNote>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let outcome = self.storage.trash_note(id, expected, now);
+        let note = self.mutation_result(outcome)?;
+        Ok(self.finish(note, next, true))
+    }
+
+    pub(crate) fn restore_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+    ) -> Result<MutationReceipt<RestoreReceipt>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let outcome = self.storage.restore_note(id, expected);
+        let restored = self.mutation_result(outcome)?;
+        let used_fallback = restored.used_fallback;
+        let mut receipt = self.finish(restored, next, true);
+        if used_fallback {
+            receipt.warnings.push(CoreWarning {
+                code: WarningCode::RestoreFallback,
+                context: crate::api::ErrorContext {
+                    affected: vec![AffectedIdentity::Note(id)],
+                    ..Default::default()
+                },
+            });
+        }
+        Ok(receipt)
+    }
+
+    /// Only the confirmed or expiry-validated executor may call this.
+    pub(crate) fn purge_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+    ) -> Result<MutationReceipt<()>, CoreError> {
+        let next = self.prepare_mutation()?;
+        let outcome = self.storage.purge_note(id, expected);
+        self.mutation_result(outcome)?;
+        Ok(self.finish((), next, true))
+    }
+
+    pub(crate) fn save_recovery(
+        &mut self,
+        draft: &DraftSnapshot,
+        id: Option<RecoveryId>,
+    ) -> Result<RecoverySummary, CoreError> {
+        // Conflict with the authoritative note is legal here. Check the
+        // active root without requiring a writable or fresh note version.
+        let scan = self.storage.scan()?;
+        self.recovery_streams
+            .save(self.storage.as_ref(), binding(&scan), draft, id)
+    }
+
+    pub(crate) fn list_recovery(
+        &self,
+    ) -> Result<(Vec<RecoverySummary>, Vec<LibraryIssue>), CoreError> {
+        self.storage.list_recovery()
+    }
+
+    pub(crate) fn read_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+    ) -> Result<RecoveryDraft, CoreError> {
+        self.storage.read_recovery(key, expected)
+    }
+
+    pub(crate) fn discard_recovery(
+        &mut self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError> {
+        self.recovery_streams
+            .discard(self.storage.as_ref(), key, expected, generation)
+    }
+
+    pub(crate) fn export_draft(
+        &self,
+        source: &ExportDraftSource,
+        destination: &Path,
+        authorization: &ExportAuthorization,
+    ) -> Result<ExportReceipt, CoreError> {
+        recovery::export_draft(self.storage.as_ref(), source, destination, authorization)
+    }
+    /// Settle already-admitted journal work before dropping authority.
+    /// A blocked intent stays on disk with its evidence intact.
+    pub(crate) fn settle_shutdown(&mut self, active: bool) -> Result<(), CoreError> {
+        if active {
+            self.storage.recover()?;
+        }
+        Ok(())
     }
 }

@@ -6,9 +6,9 @@
 use super::query::{compile_match, normalize};
 use crate::{
     api::{
-        CatalogGeneration, CoreError, Effect, ErrorCode, FolderId, IndexStatus, ListScope, NoteId,
-        NoteLocation, NoteVersion, ProjectionGeneration, RecoveryHint, Revision, SearchHit,
-        SearchQuery, SearchResults, Timestamp, VersionedNote,
+        AffectedIdentity, CatalogGeneration, CoreError, Effect, ErrorCode, FolderId, IndexStatus,
+        LibraryIssue, ListScope, NoteId, NoteLocation, NoteVersion, RecoveryHint, Revision,
+        SearchHit, SearchQuery, SearchResults, Timestamp, VersionedNote,
     },
     markdown,
     ports::search::{
@@ -73,6 +73,7 @@ struct Row {
     title: Option<String>,
     preview: String,
     plain: String,
+    summary_unavailable: bool,
 }
 
 impl Row {
@@ -87,9 +88,12 @@ impl Row {
         let NoteLocation::Active(folder) = note.location else {
             return Ok(None);
         };
-        let derived = markdown::parse(&note.body, ProjectionGeneration::default())
-            .map_err(|_| unavailable())?
-            .derived;
+        let derived = markdown::derive_text(&note.body).map_err(|_| unavailable())?;
+        let summary_unavailable = derived.is_none();
+        // A metadata-only row keeps identity/revision tracking complete.
+        // Never index raw Source as a guessed rendered fallback; queries
+        // report every omitted note through their scoped issues list.
+        let derived = derived.unwrap_or_default();
         Ok(Some(Self {
             id: note.id,
             folder,
@@ -100,6 +104,7 @@ impl Row {
             title: derived.title,
             preview: derived.preview,
             plain: derived.visible_text,
+            summary_unavailable,
         }))
     }
 
@@ -478,7 +483,21 @@ impl SearchIndexPort for FtsIndex {
             catalog_generation: current,
             index_status: IndexStatus::Ready,
             hits: Vec::new(),
-            issues: Vec::new(),
+            issues: index
+                .rows
+                .values()
+                .filter(|row| {
+                    row.summary_unavailable
+                        && !matches!(query.scope, ListScope::Folder(id) if id != row.folder)
+                })
+                .map(|row| LibraryIssue {
+                    code: ErrorCode::UnsupportedEdit,
+                    context: crate::api::ErrorContext {
+                        affected: vec![AffectedIdentity::Note(row.id)],
+                        ..Default::default()
+                    },
+                })
+                .collect(),
         };
         let Some(expression) = compile_match(&query.text)? else {
             return Ok(results);
@@ -648,6 +667,52 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].version, new.version);
     }
+
+    #[test]
+    fn source_only_rows_report_scoped_issues_and_recover_after_edit() {
+        let first = CatalogGeneration::new(1);
+        let next = CatalogGeneration::new(2);
+        let active = NoteLocation::Active(folder());
+        let other_folder = "00000000-0000-4000-8000-000000000002".parse().unwrap();
+        let deep = format!("{}notindexed", "> ".repeat(130));
+        let notes = [
+            note(1, active, "# Findable"),
+            note(2, NoteLocation::Active(other_folder), &deep),
+        ];
+        let mut index = FtsIndex::default();
+        index.activate(binding(), first, &notes).unwrap();
+        let scoped = index.query(first, &query("findable")).unwrap();
+        assert_eq!(scoped.hits.len(), 1);
+        assert!(scoped.issues.is_empty());
+        let all = SearchQuery {
+            scope: ListScope::AllActive,
+            ..query("findable")
+        };
+        let results = index.query(first, &all).unwrap();
+        assert_eq!(results.hits.len(), 1);
+        assert_eq!(results.issues.len(), 1);
+        assert_eq!(results.issues[0].code, ErrorCode::UnsupportedEdit);
+        assert_eq!(
+            results.issues[0].context.affected,
+            vec![AffectedIdentity::Note(notes[1].note.id)]
+        );
+        let hidden = SearchQuery {
+            text: "notindexed".into(),
+            ..all.clone()
+        };
+        assert!(index.query(first, &hidden).unwrap().hits.is_empty());
+        let updated = note(2, NoteLocation::Active(other_folder), "# Findable again");
+        index
+            .apply(first, next, &[IndexChange::Upsert(&updated)])
+            .unwrap();
+        let results = index.query(next, &all).unwrap();
+        assert!(results.issues.is_empty());
+        assert_eq!(results.hits.len(), 2);
+        // Invalid input is still an index failure, never a skipped note.
+        let invalid = note(3, active, "invalid\0body");
+        assert!(index.activate(binding(), next, &[invalid]).is_err());
+    }
+
     #[test]
     fn persisted_image_reopens_and_corruption_deletion_or_copy_rebuilds() {
         use crate::storage::{index_cache::FsIndexCache, paths::Dir};

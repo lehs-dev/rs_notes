@@ -90,6 +90,37 @@ fn references_never_become_unverified_editable_ranges() {
 }
 
 #[test]
+fn exact_whitespace_references_have_atomic_checked_source_ranges() {
+    let source = "\\#&#32;Tiếng&#9;Việt&#32;";
+    let parsed = parse_fixture(source);
+    assert_eq!(parsed.source, source);
+    let projection = parsed
+        .projection
+        .expect("checked whitespace reference mapping");
+    assert_eq!(projection.visible_text, "# Tiếng\tViệt \n");
+    let mut whitespace = Vec::new();
+    for entry in &projection.mapping {
+        if let SourceRepresentation::Source(range) = entry.representation {
+            let raw = &source[range.start..range.end];
+            if raw == "&#32;" || raw == "&#9;" {
+                whitespace.push((
+                    &projection.visible_text[entry.visible.start..entry.visible.end],
+                    raw,
+                ));
+            }
+        }
+    }
+    assert_eq!(
+        whitespace,
+        vec![(" ", "&#32;"), ("\t", "&#9;"), (" ", "&#32;")]
+    );
+    // This is not a permissive general entity decoder or HTML fallback.
+    for source in ["x&#10;y", "x&amp;y", "x&#x20;y"] {
+        assert!(parse_fixture(source).projection.is_none());
+    }
+}
+
+#[test]
 fn gfm_and_inert_html_are_handled_by_shared_parser() {
     let source =
         "# Title\n\n~~strike~~ and https://example.test\n\n| A | B |\n| --- | --- |\n| x | y |\n";
@@ -129,6 +160,30 @@ fn resource_limits_and_invalid_body_are_explicit() {
         parse_with_limits("text", generation, 100, 100, 100, 0),
         Err(MarkdownError::ResourceLimit)
     ));
+}
+
+#[test]
+fn catalog_derivation_distinguishes_resource_limits_from_invalid_source() {
+    let source =
+        "# Tiếng Việt\n\n[Label](https://example.test/private)\n\n<script>hidden</script>\n";
+    let text = derive_text(source).unwrap().unwrap();
+    assert_eq!(text.title.as_deref(), Some("Tiếng Việt"));
+    assert!(text.visible_text.contains("Label"));
+    assert!(!text.visible_text.contains("private"));
+    assert!(!text.visible_text.contains("hidden"));
+
+    let large = "x".repeat(MAX_SOURCE_BYTES + 1);
+    assert!(matches!(
+        parse(&large, ProjectionGeneration::default()),
+        Err(MarkdownError::ResourceLimit)
+    ));
+    assert_eq!(derive_text(&large).unwrap(), None);
+    let deep = format!("{}kept exactly\r\n", "> ".repeat(MAX_DEPTH + 1));
+    assert_eq!(derive_text(&deep).unwrap(), None);
+    assert_eq!(
+        derive_text("invalid\0source"),
+        Err(MarkdownError::InvalidBody)
+    );
 }
 
 #[test]

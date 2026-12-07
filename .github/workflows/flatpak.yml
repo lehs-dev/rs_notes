@@ -1,0 +1,102 @@
+name: Flatpak verification
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  flatpak:
+    name: GNOME 50 SDK and Flatpak bundle
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install build tools and approved SDK
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          cat /etc/os-release
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder desktop-file-utils appstream gettext elfutils
+          flatpak --version
+          flatpak-builder --version
+          eu-strip --version
+          eu-elfcompress --version
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y flathub org.gnome.Platform//50 org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08
+          flatpak info --user org.gnome.Platform//50
+          flatpak info --user org.gnome.Sdk//50
+          flatpak info --user org.freedesktop.Sdk.Extension.rust-stable//25.08
+      - name: Validate desktop metadata and translations
+        run: |
+          set -euo pipefail
+          desktop-file-validate data/io.github.lehs_dev.rs_notes.desktop
+          appstreamcli validate --no-net data/io.github.lehs_dev.rs_notes.metainfo.xml
+          msgfmt --check -o /dev/null po/vi.po
+      - name: Build locked, offline in GNOME 50 SDK
+        run: |
+          set -euo pipefail
+          bash packaging/flatpak/build.sh "$RUNNER_TEMP/rs-notes-flatpak"
+          test "$(cat "$RUNNER_TEMP/rs-notes-flatpak/commit.txt")" = "$(git rev-parse HEAD)"
+          test -s "$RUNNER_TEMP/rs-notes-flatpak/io.github.lehs_dev.rs_notes.flatpak"
+          sha256sum "$RUNNER_TEMP/rs-notes-flatpak/io.github.lehs_dev.rs_notes.flatpak"
+      - name: Install bundle and verify sandbox files
+        run: |
+          set -euo pipefail
+          id=io.github.lehs_dev.rs_notes
+          flatpak install --user --noninteractive -y "$RUNNER_TEMP/rs-notes-flatpak/$id.flatpak"
+          flatpak info --user "$id//core-013"
+          flatpak info --user --show-permissions "$id//core-013"
+          flatpak override --user --show "$id"
+          flatpak run --branch=core-013 --command=sh "$id" -eu -c '
+            test -x /app/bin/rs-notes
+            test -s /app/share/applications/io.github.lehs_dev.rs_notes.desktop
+            test -s /app/share/metainfo/io.github.lehs_dev.rs_notes.metainfo.xml
+            test -s /app/share/icons/hicolor/scalable/apps/io.github.lehs_dev.rs_notes.svg
+            test -s /app/share/locale/vi/LC_MESSAGES/rs-notes.mo
+            test -s /app/share/licenses/rs-notes/LICENSE
+          '
+          # Validate the actual exported permissions rather than just the manifest.
+          flatpak info --user --show-permissions "$id//core-013" > "$RUNNER_TEMP/flatpak-permissions.ini"
+          python3 - "$RUNNER_TEMP/flatpak-permissions.ini" <<'PY'
+          import configparser
+          import sys
+
+          config = configparser.ConfigParser(interpolation=None)
+          config.read(sys.argv[1])
+          context = config["Context"]
+          values = lambda key: set(filter(None, context.get(key, "").split(";")))
+          assert values("sockets") == {"wayland"}, dict(context)
+          assert values("devices") == {"dri"}, dict(context)
+          assert not values("shared"), dict(context)
+          assert not values("filesystems"), dict(context)
+          for section in ("Session Bus Policy", "System Bus Policy"):
+              assert section not in config or not any(v in ("talk", "own") for v in config[section].values()), section
+          print("Exported static sandbox permissions verified")
+          PY
+          git diff --exit-code
+          test -z "$(git status --porcelain --untracked-files=normal)"
+      - name: Keep the verified installable candidate
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: rs-notes-flatpak-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/rs-notes-flatpak/io.github.lehs_dev.rs_notes.flatpak
+            ${{ runner.temp }}/rs-notes-flatpak/commit.txt
+          if-no-files-found: error
+          retention-days: 14

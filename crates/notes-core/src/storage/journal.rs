@@ -31,6 +31,8 @@ use rustix::fs::{self, AtFlags, OFlags};
 use std::io;
 use toml::{Table, Value};
 
+pub(crate) mod destructive;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Evidence {
     identity: Identity,
@@ -299,7 +301,7 @@ impl LockedLibrary {
         self.lock.check()?;
         let control = self.root.child(&Name::new(".rs-notes")?)?;
         let journal = control.child(&Name::new("journal")?)?;
-        if load_record(&journal)?.is_some() {
+        if load_record(&journal)?.is_some() || destructive::pending(&journal)? {
             return Err(blocked());
         }
         self.catalog = Catalog::scan(&self.root)?;
@@ -311,8 +313,12 @@ impl LockedLibrary {
         let control = self.root.child(&Name::new(".rs-notes")?)?;
         let journal = control.child(&Name::new("journal")?)?;
         self.catalog = if let Some((record, stamp)) = load_record(&journal)? {
+            if destructive::pending(&journal)? {
+                return Err(blocked());
+            }
             replay(&self.root, &journal, &self.lock, record, stamp, |_| Ok(())).map_err(partial)?
         } else {
+            destructive::recover(&self.root, &journal, &self.lock)?;
             Catalog::scan(&self.root)?
         };
         self.lock.check()
@@ -731,6 +737,9 @@ pub(crate) fn open_existing(root: &Dir) -> Result<LockedLibrary, CoreError> {
     let control = root.child(&Name::new(".rs-notes")?)?;
     let journal = control.child(&Name::new("journal")?)?;
     let pending = load_record(&journal)?;
+    if pending.is_some() && destructive::pending(&journal)? {
+        return Err(blocked());
+    }
     if !recognized && pending.is_none() {
         return Err(blocked());
     }
@@ -741,6 +750,7 @@ pub(crate) fn open_existing(root: &Dir) -> Result<LockedLibrary, CoreError> {
     let catalog = if let Some((record, stamp)) = load_record(&journal)? {
         replay(root, &journal, &lock, record, stamp, |_| Ok(())).map_err(partial)?
     } else {
+        destructive::recover(root, &journal, &lock)?;
         Catalog::scan(root)?
     };
     lock.check()?;

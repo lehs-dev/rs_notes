@@ -10,7 +10,7 @@ use super::{
     codec::{manifests::FolderManifest, note::NoteDocument},
     export_guard::{self, inspect_direct},
     failure,
-    journal::{LockedLibrary, initialize_empty, open_existing},
+    journal::{LockedLibrary, destructive, initialize_empty, open_existing},
     os_error,
     paths::{Dir, Name, XdgPaths, normalized_absolute, open_regular},
     recovery::{Origin, RecoveryRecord, RecoveryStore, private_file},
@@ -18,13 +18,15 @@ use super::{
 };
 use crate::{
     api::{
-        AppSettings, CoreError, DraftSnapshot, Effect, ErrorCode, ExportReceipt, FolderId,
-        FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue, NoteId,
-        NoteLocation, NoteVersion, OpenMode, OperationId, RecoveryDraft, RecoveryId, RecoveryKey,
-        RecoverySummary, RecoveryVersion, Revision, Timestamp, VersionedNote, validate_body,
+        AffectedVersion, AppSettings, CoreError, DraftGeneration, DraftSnapshot, Effect, ErrorCode,
+        ExportReceipt, FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId,
+        LibraryIssue, NoteId, NoteLocation, NoteVersion, OpenMode, OperationId, OperationReport,
+        RecoveryDraft, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt,
+        Revision, Timestamp, VersionedNote, validate_body,
     },
     ports::storage::{
-        ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort,
+        BatchAction, ExportAuthorization, ExportObservation, LibraryScan, NoteHeader, StoragePort,
+        TrashMetadata,
     },
 };
 use rustix::fs::{self, OFlags};
@@ -154,6 +156,10 @@ fn scan_view(library: &LockedLibrary) -> LibraryScan {
                 updated_at: record.updated_at,
                 pinned: record.pinned,
                 tags: record.tags.clone(),
+                trash: record.trash.as_ref().map(|manifest| TrashMetadata {
+                    original_folder_id: manifest.original_folder_id,
+                    deleted_at: manifest.deleted_at,
+                }),
             }
         })
         .collect();
@@ -385,13 +391,30 @@ impl StoragePort for FilesystemStorage {
         mode: OpenMode,
         now: Timestamp,
     ) -> Result<LibraryScan, CoreError> {
-        let root = Dir::open_root(path)?;
-        let native = root.native_path();
+        let native = normalized_absolute(path)?;
+        // Reject private destinations before creating even an empty root.
         for private in [&self.paths.config, &self.paths.state, &self.paths.cache] {
             if native.starts_with(normalized_absolute(private)?) {
                 return Err(failure(ErrorCode::InvalidPath));
             }
         }
+        let (root, created_root) = match Dir::open_root(&native) {
+            Ok(root) => (root, false),
+            Err(error)
+                if error.code == ErrorCode::NotFound
+                    && mode == OpenMode::CreateEmpty
+                    && native == normalized_absolute(&self.paths.default_library())? =>
+            {
+                // The runtime already established this private XDG data
+                // directory. Only the exact default-library child may be
+                // bootstrapped; arbitrary chooser paths must already exist.
+                // create_child refuses races/aliases and syncs both dirs.
+                let data = Dir::open_root(&self.paths.data)?;
+                data.require_private()?;
+                (data.create_child(&Name::new("library")?)?, true)
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(active) = &mut self.active
             && active.root.identity() == root.identity()
         {
@@ -405,11 +428,21 @@ impl StoragePort for FilesystemStorage {
         // Keep the old active library and its lock until the candidate
         // has been prepared and checked, and the selection is durable.
         let prepared = match mode {
-            OpenMode::Existing => open_existing(&root)?,
-            OpenMode::CreateEmpty => initialize_empty(&root, now, |_| Ok(()))?,
-        };
-        prepared.check_lock()?;
-        if let Err(mut failure) = persist_selection(&self.config, &native) {
+            OpenMode::Existing => open_existing(&root),
+            OpenMode::CreateEmpty => initialize_empty(&root, now, |_| Ok(())),
+        }
+        .map_err(|mut error| {
+            if created_root && error.effect == Effect::NoChange {
+                // Preserve the newly created directory for an explicit
+                // retry; its durable creation is already a partial effect.
+                error.effect = Effect::Partial;
+            }
+            error
+        })?;
+        if let Err(mut failure) = prepared
+            .check_lock()
+            .and_then(|()| persist_selection(&self.config, &native))
+        {
             // Creation of a candidate library may already be durable;
             // keep it intact and report that partial operation explicitly.
             if mode == OpenMode::CreateEmpty && failure.effect == Effect::NoChange {
@@ -624,6 +657,47 @@ impl StoragePort for FilesystemStorage {
         read_after_publication(active, id, &stamp)
     }
 
+    fn trash_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError> {
+        destructive::trash_note(self.active_mut()?, id, expected, now, |_| Ok(()))
+    }
+
+    fn restore_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+    ) -> Result<RestoreReceipt, CoreError> {
+        let (note, used_fallback) =
+            destructive::restore_note(self.active_mut()?, id, expected, |_| Ok(()))?;
+        let actual_folder = note
+            .note
+            .location
+            .folder_id()
+            .ok_or_else(|| uncertain(failure(ErrorCode::InternalInvariant)))?;
+        Ok(RestoreReceipt {
+            note,
+            actual_folder,
+            used_fallback,
+        })
+    }
+
+    fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<(), CoreError> {
+        destructive::purge_note(self.active_mut()?, id, expected, |_| Ok(()))
+    }
+
+    fn execute_batch(
+        &mut self,
+        action: BatchAction,
+        affected: &[AffectedVersion],
+        now: Timestamp,
+    ) -> Result<OperationReport, CoreError> {
+        destructive::batch::execute(self.active_mut()?, action, affected, now, |_| Ok(()))
+    }
+
     fn read_settings(&self) -> Result<AppSettings, CoreError> {
         self.config.require_private()?;
         private_file(&self.config, &Name::new("settings.toml")?)?
@@ -723,6 +797,31 @@ impl StoragePort for FilesystemStorage {
         Ok(record.draft(origin.as_ref().map(|(id, origin)| (*id, origin))))
     }
 
+    fn discard_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError> {
+        self.recovery.discard(key, expected, generation, None)
+    }
+
+    fn cleanup_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError> {
+        let (library, origin) = self
+            .observed_origin()
+            .ok_or_else(|| failure(ErrorCode::WrongLocation))?;
+        if library != key.library_id {
+            return Err(failure(ErrorCode::WrongLocation));
+        }
+        self.recovery
+            .discard(key, expected, generation, Some(&origin))
+    }
+
     fn import_note(
         &mut self,
         source: &Path,
@@ -801,8 +900,7 @@ impl StoragePort for FilesystemStorage {
     }
 
     fn inspect_export(&self, path: &Path) -> Result<ExportObservation, CoreError> {
-        // App-scoped; no active library is necessary. Portal aliases are
-        // not accepted here: runtime must establish supported mapping.
+        // App-scoped; the same guard also runs at publication.
         Ok(inspect_direct(path, &self.protected_roots()?)?.observation())
     }
 }
@@ -872,6 +970,121 @@ mod tests {
             |_| Ok(()),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn default_library_bootstrap_is_explicit_private_and_persists_selection() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = Fixture::new();
+        let mut storage = fixture.storage();
+        let default = fixture.0.join("data/library");
+        assert!(!default.exists());
+        let missing = storage
+            .open(&default, OpenMode::Existing, now())
+            .err()
+            .unwrap();
+        assert_eq!(missing.code, ErrorCode::NotFound);
+        assert_eq!(missing.effect, Effect::NoChange);
+        assert!(!default.exists());
+        let unrelated = fixture.0.join("missing-custom-library");
+        assert_eq!(
+            storage
+                .open(&unrelated, OpenMode::CreateEmpty, now())
+                .err()
+                .unwrap()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert!(!unrelated.exists());
+        let opened = storage
+            .open(&default, OpenMode::CreateEmpty, now())
+            .unwrap();
+        assert!(opened.notes.is_empty());
+        assert_eq!(
+            fs::metadata(&default).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            storage.read_settings().unwrap().active_library_path,
+            Some(default.clone())
+        );
+        let note = storage
+            .create_note(
+                opened.default_folder_id,
+                NoteId::generate().unwrap(),
+                "First note",
+                now(),
+            )
+            .unwrap();
+        drop(storage);
+        let mut storage = fixture.storage();
+        assert_eq!(
+            storage
+                .open(&default, OpenMode::Existing, now())
+                .unwrap()
+                .id,
+            opened.id
+        );
+        assert_eq!(
+            storage.read_note(note.note.id, None).unwrap().note.body,
+            "First note"
+        );
+    }
+
+    #[test]
+    fn default_library_bootstrap_preserves_unknown_data_and_rejects_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = Fixture::new();
+        let mut storage = fixture.storage();
+        let default = fixture.0.join("data/library");
+        fs::DirBuilder::new().mode(0o700).create(&default).unwrap();
+        fs::write(default.join("keep.txt"), b"unrelated user data").unwrap();
+        assert!(
+            storage
+                .open(&default, OpenMode::CreateEmpty, now())
+                .is_err()
+        );
+        assert_eq!(
+            fs::read(default.join("keep.txt")).unwrap(),
+            b"unrelated user data"
+        );
+        assert!(!default.join("library.toml").exists());
+        assert!(
+            storage
+                .read_settings()
+                .unwrap()
+                .active_library_path
+                .is_none()
+        );
+        // Move the synthetic occupied directory aside and substitute an
+        // alias. A default path must not grant access through a symlink.
+        let occupied = fixture.0.join("occupied");
+        fs::rename(&default, &occupied).unwrap();
+        symlink(&occupied, &default).unwrap();
+        assert!(
+            storage
+                .open(&default, OpenMode::CreateEmpty, now())
+                .is_err()
+        );
+        assert_eq!(
+            fs::read(occupied.join("keep.txt")).unwrap(),
+            b"unrelated user data"
+        );
+        assert!(!occupied.join("library.toml").exists());
+        // Overlapping XDG configuration must be rejected before mkdir.
+        storage.paths.data = fixture.0.join("config");
+        let private_default = fixture.0.join("config/library");
+        assert_eq!(
+            storage
+                .open(&private_default, OpenMode::CreateEmpty, now())
+                .err()
+                .unwrap()
+                .code,
+            ErrorCode::InvalidPath
+        );
+        assert!(!private_default.exists());
     }
 
     #[test]

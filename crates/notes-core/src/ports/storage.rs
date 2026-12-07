@@ -4,10 +4,11 @@
 //! Destructive plans/cleanup and runtime admission are downstream tasks.
 
 use crate::api::{
-    AppSettings, CoreError, DraftSnapshot, ExportReceipt, FolderId, FolderInfo, FolderName,
-    FolderVersion, LibraryAccess, LibraryId, LibraryIssue, NoteId, NoteLocation, NoteVersion,
-    OpenMode, RecoveryDraft, RecoveryId, RecoveryKey, RecoverySummary, RecoveryVersion, Revision,
-    Timestamp, VersionedNote,
+    AffectedVersion, AppSettings, CoreError, DraftGeneration, DraftSnapshot, ExportReceipt,
+    FolderId, FolderInfo, FolderName, FolderVersion, LibraryAccess, LibraryId, LibraryIssue,
+    NoteId, NoteLocation, NoteVersion, OpenMode, OperationReport, RecoveryDraft, RecoveryId,
+    RecoveryKey, RecoverySummary, RecoveryVersion, RestoreReceipt, Revision, Timestamp,
+    VersionedNote,
 };
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,13 @@ pub(crate) struct NoteHeader {
     pub(crate) updated_at: Timestamp,
     pub(crate) pinned: bool,
     pub(crate) tags: Vec<String>,
+    pub(crate) trash: Option<TrashMetadata>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TrashMetadata {
+    pub(crate) original_folder_id: FolderId,
+    pub(crate) deleted_at: Timestamp,
 }
 
 #[derive(Clone)]
@@ -51,6 +59,15 @@ pub(crate) struct ExportObservation {
 pub(crate) enum ExportAuthorization {
     NoReplace,
     Confirmed(ExportObservation),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BatchAction {
+    TrashNote(NoteId),
+    PurgeNote(NoteId),
+    DeleteFolder(FolderId),
+    EmptyTrash,
+    Expired,
 }
 
 pub(crate) trait StoragePort {
@@ -114,6 +131,24 @@ pub(crate) trait StoragePort {
         expected: &NoteVersion,
         destination: FolderId,
     ) -> Result<VersionedNote, CoreError>;
+    fn trash_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+        now: Timestamp,
+    ) -> Result<VersionedNote, CoreError>;
+    fn restore_note(
+        &mut self,
+        id: NoteId,
+        expected: &NoteVersion,
+    ) -> Result<RestoreReceipt, CoreError>;
+    fn purge_note(&mut self, id: NoteId, expected: &NoteVersion) -> Result<(), CoreError>;
+    fn execute_batch(
+        &mut self,
+        action: BatchAction,
+        affected: &[AffectedVersion],
+        now: Timestamp,
+    ) -> Result<OperationReport, CoreError>;
     fn read_settings(&self) -> Result<AppSettings, CoreError>;
     fn write_settings(&mut self, settings: &AppSettings) -> Result<(), CoreError>;
     fn save_recovery(
@@ -127,6 +162,19 @@ pub(crate) trait StoragePort {
         key: RecoveryKey,
         expected: &RecoveryVersion,
     ) -> Result<RecoveryDraft, CoreError>;
+    fn discard_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError>;
+    /// Cleanup may only use a record observed in the same active origin.
+    fn cleanup_recovery(
+        &self,
+        key: RecoveryKey,
+        expected: &RecoveryVersion,
+        generation: DraftGeneration,
+    ) -> Result<(), CoreError>;
     fn import_note(
         &mut self,
         source: &Path,

@@ -40,6 +40,7 @@ pub(crate) struct NoteRecord {
     pub(crate) location: NoteLocation,
     pub(crate) version: NoteVersion,
     pub(crate) trash: Option<TrashManifest>,
+    pub(crate) trash_stamp: Option<FileStamp>,
     pub(crate) created_at: Timestamp,
     pub(crate) updated_at: Timestamp,
     pub(crate) pinned: bool,
@@ -50,6 +51,11 @@ impl NoteRecord {
     pub(crate) fn read(&self, id: NoteId) -> Result<VersionedNote, CoreError> {
         let current = required(&self.directory, &self.name)?;
         if current.stamp != self.stamp {
+            return Err(failure(ErrorCode::RevisionConflict));
+        }
+        if let Some(expected) = &self.trash_stamp
+            && required(&self.directory, &Name::new("entry.toml")?)?.stamp != *expected
+        {
             return Err(failure(ErrorCode::RevisionConflict));
         }
         let document = NoteDocument::parse(&current.bytes, id)?;
@@ -254,7 +260,7 @@ impl Catalog {
         name: Name,
         id: NoteId,
         location: NoteLocation,
-        trash: Option<TrashManifest>,
+        trash: Option<(TrashManifest, FileStamp)>,
     ) {
         let unique = self.seen_notes.insert(id);
         if !unique {
@@ -264,11 +270,23 @@ impl Catalog {
         let result = (|| {
             let file = required(dir, &name)?;
             let document = NoteDocument::parse(&file.bytes, id)?;
-            let version = NoteVersion::from_verified_parts(
-                document.revision,
-                location,
-                fingerprint(dir, &file.stamp, &name),
-            );
+            let mut path_identity = fingerprint(dir, &file.stamp, &name);
+            let (trash, trash_stamp) = if let Some((manifest, stamp)) = trash {
+                let current = required(dir, &Name::new("entry.toml")?)?;
+                if current.stamp != stamp {
+                    return Err(failure(ErrorCode::RevisionConflict));
+                }
+                let mut evidence = b"rs-notes:trash-version:v1\0".to_vec();
+                evidence.extend_from_slice(&path_identity);
+                append_identity(&mut evidence, stamp.identity);
+                evidence.extend_from_slice(stamp.revision.as_bytes());
+                path_identity = *Revision::of_bytes(&evidence).as_bytes();
+                (Some(manifest), Some(stamp))
+            } else {
+                (None, None)
+            };
+            let version =
+                NoteVersion::from_verified_parts(document.revision, location, path_identity);
             Ok::<_, CoreError>(NoteRecord {
                 directory: dir.clone(),
                 name,
@@ -276,6 +294,7 @@ impl Catalog {
                 location,
                 version,
                 trash,
+                trash_stamp,
                 created_at: document.created_at,
                 updated_at: document.updated_at,
                 pinned: document.pinned,
@@ -299,9 +318,9 @@ impl Catalog {
             };
             let result = (|| {
                 let entry = root.child(&name)?;
-                let manifest =
-                    TrashManifest::parse(&required(&entry, &Name::new("entry.toml")?)?.bytes, id)?;
-                Ok::<_, CoreError>((entry, manifest))
+                let file = required(&entry, &Name::new("entry.toml")?)?;
+                let manifest = TrashManifest::parse(&file.bytes, id)?;
+                Ok::<_, CoreError>((entry, (manifest, file.stamp)))
             })();
             match result {
                 Ok((entry, manifest)) => self.scan_note(

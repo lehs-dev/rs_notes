@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RS Notes
+Comment=Local Markdown notes
+Comment[vi]=Ghi chú Markdown cục bộ
+Exec=rs-notes
+Icon=io.github.lehs_dev.rs_notes
+Terminal=false
+Categories=GTK;Utility;TextEditor;
+Keywords=Notes;Markdown;
+StartupNotify=true

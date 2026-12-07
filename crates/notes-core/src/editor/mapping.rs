@@ -55,7 +55,22 @@ pub(super) fn to_source(
     }
     let mut result: Option<ByteRange> = None;
     if range.start == range.end {
-        for entry in &projection.mapping {
+        // A new line can start after source-only heading/list/quote markers.
+        // Its preceding mapped paragraph separator ends before those markers,
+        // while the following literal span starts at the actual text caret.
+        // Prefer that exact right-hand boundary after a newline. Inline
+        // boundaries retain their existing left affinity.
+        let line_start = (range.start > 0
+            && projection.visible_text.as_bytes()[range.start - 1] == b'\n')
+            .then(|| {
+                projection.mapping.iter().find(|entry| {
+                    entry.visible.start == range.start
+                        && entry.visible.start < entry.visible.end
+                        && matches!(entry.representation, SourceRepresentation::Source(_))
+                })
+            })
+            .flatten();
+        for entry in line_start.into_iter().chain(projection.mapping.iter()) {
             if let SourceRepresentation::Source(raw) = entry.representation
                 && let Some(offset) = raw_offset(entry.visible, raw, range.start)
             {

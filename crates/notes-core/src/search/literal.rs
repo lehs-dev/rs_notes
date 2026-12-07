@@ -4,8 +4,9 @@
 use super::query::{checked_text, normalize};
 use crate::{
     api::{
-        CatalogGeneration, CoreError, Effect, ErrorCode, IndexStatus, ListScope, NoteLocation,
-        ProjectionGeneration, RecoveryHint, SearchHit, SearchQuery, SearchResults, VersionedNote,
+        AffectedIdentity, CatalogGeneration, CoreError, Effect, ErrorCode, IndexStatus,
+        LibraryIssue, ListScope, NoteLocation, RecoveryHint, SearchHit, SearchQuery, SearchResults,
+        VersionedNote,
     },
     markdown,
 };
@@ -21,8 +22,9 @@ fn unavailable() -> CoreError {
     }
 }
 
-/// A scan has no persistent cache and returns a complete result for the
-/// supplied generation, or an explicit error. The coordinator owns freshness.
+/// A scan has no persistent cache. Source-only parser limitations are
+/// reported as affected-note issues alongside usable matches; invalid
+/// source/identity still fails explicitly. The coordinator owns freshness.
 pub(crate) fn literal_search(
     notes: &[VersionedNote],
     generation: CatalogGeneration,
@@ -53,9 +55,16 @@ pub(crate) fn literal_search(
         if matches!(query.scope, ListScope::Folder(id) if id != folder) {
             continue;
         }
-        let parsed = markdown::parse(&note.body, ProjectionGeneration::default())
-            .map_err(|_| unavailable())?;
-        let derived = parsed.derived;
+        let Some(derived) = markdown::derive_text(&note.body).map_err(|_| unavailable())? else {
+            results.issues.push(LibraryIssue {
+                code: ErrorCode::UnsupportedEdit,
+                context: crate::api::ErrorContext {
+                    affected: vec![AffectedIdentity::Note(note.id)],
+                    ..Default::default()
+                },
+            });
+            continue;
+        };
         let title_match = derived
             .title
             .as_ref()
@@ -166,5 +175,28 @@ mod tests {
                 .hits
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn source_only_document_reports_issue_without_hiding_valid_matches() {
+        let active = NoteLocation::Active(folder());
+        let deep = format!("{}hiddenneedle", "> ".repeat(130));
+        let notes = [note(1, active, "# Findable"), note(2, active, &deep)];
+        let query = SearchQuery {
+            text: "findable".into(),
+            scope: ListScope::AllActive,
+            generation: QueryGeneration::default(),
+        };
+        let result = literal_search(&notes, CatalogGeneration::default(), &query).unwrap();
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].note_id, notes[0].note.id);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].code, ErrorCode::UnsupportedEdit);
+        assert_eq!(
+            result.issues[0].context.affected,
+            vec![AffectedIdentity::Note(notes[1].note.id)]
+        );
+        let invalid = [note(3, active, "invalid\0body")];
+        assert!(literal_search(&invalid, CatalogGeneration::default(), &query).is_err());
     }
 }

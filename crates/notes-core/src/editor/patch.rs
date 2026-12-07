@@ -49,8 +49,31 @@ impl Patch {
 }
 
 pub(super) fn literal(text: &str) -> String {
+    literal_edges(text, false, false)
+}
+
+fn literal_edges(text: &str, leading: bool, trailing: bool) -> String {
     let mut escaped = String::new();
-    for ch in text.chars() {
+    // CommonMark strips whitespace at paragraph boundaries and disallows it
+    // next to emphasis delimiters. A typed space is still committed input:
+    // preserve fragment-edge whitespace using exact numeric references.
+    // Interior spaces keep their readable Markdown spelling.
+    let leading_end = text.len() - text.trim_start_matches([' ', '\t']).len();
+    let trailing_start = text.trim_end_matches([' ', '\t']).len();
+    for (at, ch) in text.char_indices() {
+        if (leading && at < leading_end) || (trailing && at >= trailing_start) {
+            match ch {
+                ' ' => {
+                    escaped.push_str("&#32;");
+                    continue;
+                }
+                '\t' => {
+                    escaped.push_str("&#9;");
+                    continue;
+                }
+                _ => {}
+            }
+        }
         if matches!(
             ch,
             '\\' | '`'
@@ -95,7 +118,9 @@ fn wrap(text: &str, mark: Mark) -> String {
             let fence = "`".repeat(max + 1);
             if text.starts_with('`')
                 || text.ends_with('`')
-                || (text.starts_with(' ') && text.ends_with(' '))
+                || (text.starts_with(' ')
+                    && text.ends_with(' ')
+                    && !text.chars().all(|ch| ch == ' '))
             {
                 return format!("{fence} {text} {fence}");
             }
@@ -391,9 +416,7 @@ fn mixed_mark_patch(
         if updated == candidate {
             return Err(ErrorCode::UnsupportedEdit);
         }
-        let next = crate::markdown::parse(&updated, projection.generation)
-            .ok()
-            .and_then(|value| value.projection)
+        let next = super::paragraphs::parse(&updated, projection.generation)
             .ok_or(ErrorCode::UnsupportedEdit)?;
         verify(&candidate, &parsed, &updated, &next, &patch)?;
         if next.visible_text != projection.visible_text {
@@ -526,7 +549,41 @@ pub(super) fn rich_patch(
             let mut replacement = if code.is_some() {
                 text.clone()
             } else {
-                literal(text)
+                let mut leading = visible[..selected.start]
+                    .rsplit('\n')
+                    .next()
+                    .is_none_or(|line| line.trim_matches([' ', '\t']).is_empty());
+                let mut trailing = visible[selected.end..]
+                    .split('\n')
+                    .next()
+                    .is_none_or(|line| line.trim_matches([' ', '\t']).is_empty());
+                // Whitespace inside a line is ordinary literal Markdown.
+                // Only an actual paragraph/inline boundary needs protection.
+                for kind in [9, 10, 11, 13] {
+                    if let Some(node) = enclosing(projection, raw, kind) {
+                        let mut spans = projection.mapping.iter().filter_map(|entry| {
+                            if let super::SourceRepresentation::Source(span) = entry.representation
+                                && contains(node.source, span)
+                            {
+                                Some(span)
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(first) = spans.next() {
+                            let last = spans.next_back().unwrap_or(first);
+                            leading |= raw.start == first.start;
+                            trailing |= raw.end == last.end;
+                        }
+                    }
+                }
+                if marks.iter().any(|mark| {
+                    *mark != Mark::Code && enclosing(projection, raw, mark_kind(*mark)).is_none()
+                }) {
+                    leading = true;
+                    trailing = true;
+                }
+                literal_edges(text, leading, trailing)
             };
             if code.is_none() && marks.contains(&Mark::Code) {
                 replacement = wrap(text, Mark::Code);
@@ -592,7 +649,10 @@ pub(super) fn rich_patch(
                 if !before.is_empty() {
                     replacement.push_str(&wrap(before, *mark));
                 }
-                replacement.push_str(&literal(selection));
+                // The unmarked run may become a paragraph boundary or sit
+                // beside another delimiter. Keep its visible edge whitespace
+                // just as an ordinary Rich insertion does.
+                replacement.push_str(&literal_edges(selection, true, true));
                 if !after.is_empty() {
                     replacement.push_str(&wrap(after, *mark));
                 }
@@ -991,9 +1051,7 @@ pub(super) fn patch_with_typing_marks(
         return Ok(initial);
     }
     let mut candidate = initial.candidate(body)?;
-    let mut parsed = crate::markdown::parse(&candidate, projection.generation)
-        .ok()
-        .and_then(|value| value.projection)
+    let mut parsed = super::paragraphs::parse(&candidate, projection.generation)
         .ok_or(ErrorCode::UnsupportedEdit)?;
     verify(body, projection, &candidate, &parsed, &initial)?;
     let inserted = ByteRange {
@@ -1016,9 +1074,7 @@ pub(super) fn patch_with_typing_marks(
         if updated == candidate {
             continue;
         }
-        let next = crate::markdown::parse(&updated, projection.generation)
-            .ok()
-            .and_then(|value| value.projection)
+        let next = super::paragraphs::parse(&updated, projection.generation)
             .ok_or(ErrorCode::UnsupportedEdit)?;
         verify(&candidate, &parsed, &updated, &next, &step)?;
         candidate = updated;
